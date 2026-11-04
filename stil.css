@@ -371,7 +371,21 @@ html, body {
 /* Navigationsmodus (naviModusPruefen): beim Fahren nur Ankunftszeile + Knoepfe */
 body.navi #suchzeile, body.navi #vorschlaege, body.navi #hausnr, body.navi #fav,
 body.navi #stoppliste, body.navi #varianten { display: none; }
-body.navi #status { font-size: 14px; opacity: .9; }
+body.navi #status { font-size: 16px; opacity: 1; }
+#status span + span::before { content: ' · '; }
+/* Navimodus: Ankunft + Rest gross und gut lesbar, Ziel und Warnung darunter (v53) */
+body.navi #status:has(.st-an) {
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; row-gap: 2px;
+  white-space: normal; min-height: 0;
+}
+body.navi #status span::before { content: none; }
+body.navi #status .st-an { font-size: 28px; font-weight: 700; letter-spacing: -.3px; }
+body.navi #status .st-rest { font-size: 20px; font-weight: 600; }
+body.navi #status .st-ziel, body.navi #status .st-warn {
+  flex-basis: 100%; font-size: 15px; opacity: .75;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+body.navi #status .st-warn { color: #ffb454; opacity: 1; }
 .hind-punkt {
   width: 22px; height: 22px; border-radius: 6px;
   background: #ffb454; border: 2px solid #fff;

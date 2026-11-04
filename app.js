@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v52';
+  var STAND = 'v53';
   var BROUTER = 'https://brouter.de/brouter';
   var PROFIL_DATEI = 'profil/umfahrung.brf';
   var ERSATZPROFIL = 'car-fast';        // falls der Upload scheitert
@@ -2212,11 +2212,20 @@
     var restMin = v.min * rest / Math.max(gesamt, 1);
     // Nur der Stau, der noch vor einem liegt - durchfahrener kostet nichts mehr
     var stau = stauAufRoute(Math.max(0, pos.idx - 1));
-    $('status').textContent = '→ ' + (zielName || 'Ziel').split(',')[0] +
-      ' · an ' + uhrzeit(restMin + stau) + ' · ' + Math.round(restMin + stau) + ' min' +
-      (stau ? ' (+' + stau + ' Stau)' : '') + ' · ' + (rest / 1000).toFixed(1) + ' km' +
-      // Ohne Verkehrsdaten ist "kein Stau" keine Aussage - dazusagen
-      (verkehrLuecke ? ' · ⚠ Verkehrsdaten fehlen' : '');
+    // Einzelne Teile, damit der Navimodus Ankunft und Rest gross zeigen kann (v53,
+    // Florian 04.11.2026: „die sind ja winzig“); ausserhalb trennt CSS mit " · "
+    var st = $('status');
+    st.textContent = '';
+    function teil(klasse, text) {
+      var e = document.createElement('span');
+      e.className = klasse; e.textContent = text; st.appendChild(e);
+    }
+    teil('st-an', 'an ' + uhrzeit(restMin + stau));
+    teil('st-rest', Math.round(restMin + stau) + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
+      ' · ' + (rest / 1000).toFixed(1) + ' km');
+    teil('st-ziel', '→ ' + (zielName || 'Ziel').split(',')[0]);
+    // Ohne Verkehrsdaten ist "kein Stau" keine Aussage - dazusagen
+    if (verkehrLuecke) teil('st-warn', '⚠ Verkehrsdaten fehlen');
   }
 
   /* ---------------------------------------------------- Tempolimit-Schild */
