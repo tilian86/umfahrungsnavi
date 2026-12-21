@@ -1,13 +1,25 @@
-# Staufunk: eigener Routenrechner (BRouter, Dienst staufunk-brouter auf 127.0.0.1:17777).
-# Nur die Staufunk-Seite darf rechnen lassen – sonst könnte jeder Fremde den Server auslasten.
+# Staufunk: eigener Routenrechner (BRouter, Dienst staufunk-brouter auf 127.0.0.1:17777)
+# und die Datei mit den festen Blitzern (blitzer-laden.sh).
+# Nur die Staufunk-Seite darf zugreifen – sonst könnte jeder Fremde den Server auslasten.
 staufunk.46-225-133-113.sslip.io {
 	header X-Robots-Tag "noindex, nofollow"
+	encode gzip
 	# localhost nur zum Testen am Mac (python3 -m http.server)
 	@fremd not header_regexp Origin ^(https://tilian86\.github\.io|http://(localhost|127\.0\.0\.1)(:[0-9]+)?)$
-	respond @fremd 403
-	reverse_proxy 127.0.0.1:17777 {
-		transport http {
-			response_header_timeout 70s
+	# "route" hält die Reihenfolge fest: erst die Herkunft prüfen, dann die Datei, dann rechnen
+	route {
+		respond @fremd 403
+		route /blitzer.json {
+			root * /var/www/staufunk
+			header Access-Control-Allow-Origin {header.Origin}
+			header Vary Origin
+			header Cache-Control "public, max-age=21600"
+			file_server
+		}
+		reverse_proxy 127.0.0.1:17777 {
+			transport http {
+				response_header_timeout 70s
+			}
 		}
 	}
 }

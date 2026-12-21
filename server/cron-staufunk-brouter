@@ -1,2 +1,4 @@
 # Staufunk: Kartendaten des eigenen Routenrechners wöchentlich auffrischen
 10 4 * * 0 root /opt/brouter/karten-laden.sh >> /var/log/staufunk-karten.log 2>&1
+# Staufunk: feste Blitzer aus OpenStreetMap wöchentlich neu ausziehen
+40 4 * * 0 brouter /opt/brouter/blitzer-laden.sh >> /var/log/staufunk-blitzer.log 2>&1

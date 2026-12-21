@@ -314,8 +314,14 @@
       umSpeicher = { kennung: kennung, treffer: raus, zeit: Date.now() };
       return raus;
     }).catch(function () {
-      // atudo aus: wenigstens die festen Blitzer aus OpenStreetMap (seit v54 -
-      // vorher gab es ohne Ziel dann gar keine Warnung).
+      // atudo aus: wenigstens die festen Blitzer (seit v54 - vorher gab es
+      // ohne Ziel dann gar keine Warnung). Seit v55 aus der eigenen Datei.
+      return festeBlitzer().then(function (liste) {
+        var raus = liste.filter(function (b) { return abstand(ort, b.ort) < r * 1000; });
+        umSpeicher = { kennung: kennung, treffer: raus, zeit: Date.now() };
+        return raus;
+      });
+    }).catch(function () {
       var q = '[out:json][timeout:25];node["highway"="speed_camera"](around:' +
               Math.round(r * 1000) + ',' + ort[0].toFixed(5) + ',' + ort[1].toFixed(5) +
               ');out body;';
@@ -331,6 +337,103 @@
       if (umSpeicher.kennung === kennung) return umSpeicher.treffer;
       throw e;
     });
+  }
+
+  /* --------------------------- Feste Blitzer vom eigenen Server (seit v55) */
+  // Bis v54 kamen feste Blitzer bei jeder Route von den oeffentlichen
+  // Overpass-Servern. Am 21.12.2026 waren alle gleichzeitig gestoert - und
+  // weil atudo auch tot ist, gab es gar keine Blitzerwarnung mehr. Feste
+  // Blitzer aendern sich selten: Der Funk-Server zieht sie einmal pro Woche
+  // aus OpenStreetMap (server/blitzer-laden.sh, Deutschland und die Laender
+  // Richtung Adria, rund 250 KB gepackt). Die App holt die Datei hoechstens
+  // einmal am Tag, legt sie ins Cache-Lager und sucht selbst darin - das geht
+  // ohne Netz, sofort, und belastet keinen Gemeinschaftsserver mehr.
+  // Overpass bleibt als letzter Rueckhalt, falls die Datei nie ankam.
+  var FESTE_URL = 'https://staufunk.46-225-133-113.sslip.io/blitzer.json';
+  var FESTE_FRISCH = 24 * 3600 * 1000;
+  var FESTE_LAGER = 'sf-blitzer';      // sw.js laesst dieses Lager beim Aufraeumen stehen
+  var feste = null, festeZeit = 0, festeLauf = null, festeAusBis = 0;
+
+  function festeAusRoh(d) {
+    if (!d || !d.blitzer || d.blitzer.length < 100) throw new Error('Blitzerdatei unbrauchbar');
+    return d.blitzer.map(function (b) {
+      return {
+        ort: [b[0], b[1]],
+        tempo: b[2] || null,
+        richtung: String(b[3] || '').split(';')
+                    .map(function (n) { return parseFloat(n); })
+                    .filter(function (n) { return !isNaN(n); })
+      };
+    });
+  }
+  function festeLager() {
+    if (!window.caches) return Promise.reject(new Error('kein Lager'));
+    return caches.open(FESTE_LAGER).then(function (c) { return c.match(FESTE_URL); })
+      .then(function (r) { if (!r) throw new Error('Lager leer'); return r.json(); })
+      .then(festeAusRoh);
+  }
+  function festeNetz() {
+    return abruf(FESTE_URL, 12000, 'json').then(function (d) {
+      var liste = festeAusRoh(d);        // erst pruefen, dann aufheben
+      try {
+        localStorage.setItem('sf_feste_zeit', String(Date.now()));
+        if (window.caches) {
+          caches.open(FESTE_LAGER).then(function (c) {
+            return c.put(FESTE_URL, new Response(JSON.stringify(d),
+              { headers: { 'Content-Type': 'application/json' } }));
+          }).catch(function () {});
+        }
+      } catch (e) {}
+      return liste;
+    });
+  }
+  function festeBlitzer() {
+    if (feste && Date.now() - festeZeit < FESTE_FRISCH) return Promise.resolve(feste);
+    if (festeLauf) return festeLauf;
+    if (!feste && Date.now() < festeAusBis) return Promise.reject(new Error('Blitzerdatei fehlt'));
+    var geholt = 0;
+    try { geholt = +localStorage.getItem('sf_feste_zeit') || 0; } catch (e) {}
+    // Heute schon geholt: aus dem Lager. Sonst frisch holen - und wenn das
+    // Netz nicht will, tut es der alte Stand aus dem Lager genauso.
+    var lauf = Date.now() - geholt < FESTE_FRISCH
+      ? festeLager().catch(festeNetz)
+      : festeNetz().catch(festeLager);
+    festeLauf = lauf.then(function (liste) {
+      feste = liste; festeZeit = Date.now(); festeLauf = null;
+      return liste;
+    }, function (e) {
+      festeLauf = null;
+      if (feste) { festeZeit = Date.now() - FESTE_FRISCH + 600000; return feste; }
+      festeAusBis = Date.now() + 600000;   // 10 min Ruhe, nicht bei jeder Route neu warten
+      throw e;
+    });
+    return festeLauf;
+  }
+  // Abstand eines Punkts zum Linienzug in Metern (flach gerechnet - auf die
+  // paar hundert Meter, um die es hier geht, ist das genau genug).
+  function wegAbstand(p, weg) {
+    var t = Math.PI / 180, kx = 111320 * Math.cos(p[0] * t), ky = 110540, best = Infinity;
+    for (var i = 1; i < weg.length; i++) {
+      var ax = (weg[i - 1][1] - p[1]) * kx, ay = (weg[i - 1][0] - p[0]) * ky;
+      var dx = (weg[i][1] - p[1]) * kx - ax, dy = (weg[i][0] - p[0]) * ky - ay;
+      var l2 = dx * dx + dy * dy;
+      var u = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+      var cx = ax + u * dx, cy = ay + u * dy, d = cx * cx + cy * cy;
+      if (d < best) best = d;
+    }
+    return Math.sqrt(best);
+  }
+  function festeAnRoute(liste, weg, meter) {
+    var la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+    weg.forEach(function (p) {
+      if (p[0] < la0) la0 = p[0]; if (p[0] > la1) la1 = p[0];
+      if (p[1] < lo0) lo0 = p[1]; if (p[1] > lo1) lo1 = p[1];
+    });
+    var gLa = meter / 110540, gLo = meter / (111320 * Math.cos((la0 + la1) / 2 * Math.PI / 180));
+    return liste.filter(function (b) {          // erst grob das Rechteck, dann genau
+      return b.ort[0] >= la0 - gLa && b.ort[0] <= la1 + gLa &&
+             b.ort[1] >= lo0 - gLo && b.ort[1] <= lo1 + gLo;
+    }).filter(function (b) { return wegAbstand(b.ort, weg) <= meter; });
   }
 
   function blitzerAusOSM(d) {
@@ -367,6 +470,14 @@
 
   // Rueckfall auf OpenStreetMap, falls atudo nicht antwortet
   function blitzerLadenOSM(vorne, kennung) {
+    return festeBlitzer().then(function (liste) {
+      var treffer = festeAnRoute(liste, vorne, 250);
+      blitzSpeicher = { kennung: kennung, treffer: treffer, zeit: Date.now() };
+      return treffer;
+    }).catch(function () { return blitzerLadenOverpass(vorne, kennung); });
+  }
+  // Letzter Rueckhalt: die oeffentlichen Overpass-Server
+  function blitzerLadenOverpass(vorne, kennung) {
 
     var stuetzen = ausduennen(vorne, 900)
       .map(function (p) { return p[0].toFixed(5) + ',' + p[1].toFixed(5); }).join(',');

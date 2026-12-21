@@ -75,6 +75,19 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v55 (21.12.2026)** — Feste Blitzer vom eigenen Server. Beim Live-Test von v54 waren
+alle öffentlichen Overpass-Server gleichzeitig gestört – zusammen mit dem toten atudo
+hieß das: gar keine Blitzerwarnung.
+- `server/blitzer-laden.sh` zieht sonntags 04:40 `highway=speed_camera` aus den
+  Geofabrik-Auszügen (Deutschland, Österreich, Schweiz, Slowenien, Kroatien,
+  Nordost-Italien): 10 489 Blitzer, 93 KB gepackt, als `/blitzer.json` über dieselbe
+  Caddy-Seite. Ein Land, das nicht lädt, behält den Stand der Vorwoche.
+- `verkehr.js` holt die Datei höchstens einmal am Tag, legt sie ins Cache-Lager
+  `sf-blitzer` (der Service Worker lässt es beim Aufräumen stehen) und sucht selbst:
+  250 m um die Route bzw. im Umkreis ohne Ziel. Geht ohne Netz und belastet keinen
+  Gemeinschaftsserver mehr. Overpass bleibt als letzter Rückhalt.
+- Caddy packt die Antworten jetzt (`encode gzip`) – auch die Routen.
+
 **v54 (21.12.2026)** — Eigener Routenrechner. Anlass: „funktioniert nicht mit der
 Verkehrslage". Die Staudaten (TomTom, Autobahn, Landesmeldungen) liefen; überlastet war
 das öffentliche brouter.de (7–14 s je Anfrage oder Abbruch „killed by

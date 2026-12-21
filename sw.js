@@ -4,7 +4,7 @@
  * werden, sonst mischt GitHub Pages alte und neue Staende. Sie gehoert
  * zusammen mit den ?v=-Marken in index.html angefasst.
  */
-var VERSION = 'un-v54';
+var VERSION = 'un-v55';
 // Die ?v=-Marke im Geruest MUSS die aus index.html sein - sonst liegt im
 // Cache nur eine Fassung unter falschem Namen, und ohne Netz fehlt direkt
 // nach einem Update das Skript (weisse Seite). Deshalb aus VERSION abgeleitet.
@@ -27,7 +27,8 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (k) {
-    return Promise.all(k.filter(function (n) { return n !== VERSION; })
+    // 'sf-blitzer' gehoert verkehr.js (Datei der festen Blitzer) und bleibt liegen
+    return Promise.all(k.filter(function (n) { return n !== VERSION && n !== 'sf-blitzer'; })
                         .map(function (n) { return caches.delete(n); }));
   }).then(function () { return self.clients.claim(); }));
 });

@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v54';
+  var STAND = 'v55';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
