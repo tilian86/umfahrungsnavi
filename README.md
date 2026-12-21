@@ -75,10 +75,15 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v57 (21.12.2026)** — Die Route steht, sobald der eigene Rechner fertig ist (unter
+einer Sekunde im Nahbereich). Auf die Zusatz-Varianten von brouter.de wird nicht mehr
+gewartet: Sie werden nachgetragen, wenn sie kommen – der gewählte Weg, Führung und
+Ansagen bleiben dabei unberührt. Kommt gar nichts, fragt die App fünf Minuten nicht mehr.
+
 **v56 (21.12.2026)** — Zwei Funde aus dem Live-Test von v55.
 - Die fertige Route vom eigenen Rechner (0,5 s) blieb 10 s unsichtbar, weil die App auf
-  die Zusatz-Varianten des überlasteten brouter.de wartete. Frist jetzt 5 s; kommt
-  nichts, wird fünf Minuten gar nicht mehr darauf gewartet (`fremdLahmBis`).
+  die Zusatz-Varianten des überlasteten brouter.de wartete. Frist 5 s (seit v57 wird
+  gar nicht mehr gewartet).
 - Der Service Worker löschte beim Update ALLE fremden Cache-Lager – unter
   `tilian86.github.io` also auch die von Atemfunk & Co. Er räumt jetzt nur noch
   eigene (`un-v…`) weg.

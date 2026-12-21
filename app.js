@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v56';
+  var STAND = 'v57';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -1793,17 +1793,28 @@
             return k.zusatz.indexOf('avoid_motorways') >= 0;
           }));
         }
+        // Auf brouter.de wird NICHT gewartet (seit v57): Die Route steht, sobald
+        // der eigene Rechner fertig ist, die Zusatz-Varianten werden unten
+        // nachgetragen. Vorher blieb die fertige Route so lange unsichtbar, wie
+        // das ueberlastete brouter.de brauchte (v54: 10 s, v56: 5 s).
+        var spaeter = [];
         return Promise.all(rest.map(function (k) {
           if (k.durch) return hole(k, 'eigen', nah ? 15000 : 22000);
           if (!nah && !radfahrt) return null;          // nur Rueckhalt fuer weite Strecken
           if (radfahrt || dort.indexOf(k) >= 0) return hole(k, 'eigen', 15000);
-          // 5 s: gesund braucht brouter.de dafuer rund 3 s. Ueberlastet sind es
-          // 7-14 s - und so lange stand die fertige Route sonst unsichtbar herum.
-          return fremdFrei ? hole(k, 'fremd', 5000).then(function (v) {
-            if (!v && jetzt >= fremdLahmBis) fremdLahmBis = Date.now() + EIGEN_PAUSE;
-            return v;
-          }) : null;
-        })).then(function (r) { return [haupt].concat(r); });
+          if (fremdFrei) spaeter.push(hole(k, 'fremd', 10000));
+          return null;
+        })).then(function (r) {
+          var erg = [haupt].concat(r);
+          if (spaeter.length) {
+            erg.spaeter = Promise.all(spaeter).then(function (mehr) {
+              // Gar nichts gekommen: fuenf Minuten nicht mehr anfragen
+              if (!mehr.some(Boolean)) fremdLahmBis = Date.now() + EIGEN_PAUSE;
+              return mehr;
+            });
+          }
+          return erg;
+        });
       });
 
       // Zurueckgeben, nicht nur anstossen: sonst ist die aeussere Kette schon
@@ -1828,13 +1839,11 @@
         }
         profilNeuVersucht = false;
 
-        var roh = [];
-        vergleichsweg = null;
-        ergebnisse.forEach(function (e) {
+        var wegAus = function (e) {
           var f = e && e.geo && e.geo.features && e.geo.features[0];
-          if (!f || !f.geometry || !f.geometry.coordinates) return;
+          if (!f || !f.geometry || !f.geometry.coordinates) return null;
           var pr = f.properties || {};
-          var v = {
+          return {
             marke: e.marke,
             koord: f.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }),
             hinweise: pr.voicehints || [],
@@ -1844,6 +1853,12 @@
             messages: pr.messages || null,
             art: streckenArt(pr.messages)
           };
+        };
+        var roh = [];
+        vergleichsweg = null;
+        ergebnisse.forEach(function (e) {
+          var v = wegAus(e);
+          if (!v) return;
           // Der Weg mitten durch den Stau ist der Massstab fuer "X min gespart".
           if (e.durch) vergleichsweg = { koord: v.koord, min: v.min };
           roh.push(v);
@@ -1855,6 +1870,7 @@
 
         ersatzfahne(false);
         var luft = abstand(punkte[0], punkte[punkte.length - 1]) / 1000;
+        var erzwungen = schleichErzwingen;      // auswaehlen() setzt es zurueck
         varianten = auswaehlen(verschiedene(roh), luft);
         // Waehrend der Fahrt nur der beste Weg - der Vergleichsweg durch den
         // Stau war nur zum Abwaegen da.
@@ -1893,6 +1909,39 @@
         }
         // Kennungen und Blitzer fuer den Weg, der wirklich gefahren wird
         umgebungNachladen(varianten[variante]);
+
+        // Zusatz-Varianten von brouter.de nachtragen. Der gewaehlte Weg bleibt
+        // derselbe (kein neues Zeichnen der Fuehrung, keine Ansage) - es kommen
+        // nur Vorschlaege dazu. Passt der gewaehlte Weg nicht mehr unter die
+        // besten drei, bleibt alles, wie es ist.
+        if (ergebnisse.spaeter) ergebnisse.spaeter.then(function (mehr) {
+          if (lauf !== laeuft || nurHaupt) return;
+          var gewaehlt = varianten[variante];
+          if (!gewaehlt) return;
+          var dazu = [];
+          mehr.forEach(function (e) {
+            var v = wegAus(e);
+            if (!v) return;
+            v.raster = rasterMenge(v.koord);
+            var doppelt = varianten.concat(dazu).some(function (r) {
+              return ueberdeckung(v.raster, r.raster || (r.raster = rasterMenge(r.koord))) > 0.9;
+            });
+            if (!doppelt) dazu.push(v);
+          });
+          if (!dazu.length) return;
+          schleichErzwingen = erzwungen;
+          var neu = auswaehlen(verschiedene(varianten.concat(dazu)), luft);
+          var wo = neu.indexOf(gewaehlt);
+          var gleich = neu.length === varianten.length &&
+                       neu.every(function (v) { return varianten.indexOf(v) >= 0; });
+          if (wo < 0 || gleich) return;
+          var vorher = varianten.length;
+          varianten = neu;
+          variante = wo;
+          if (vorher < 2 && varianten.length > 1) auswahlBis = Date.now() + 25000;
+          routenZeichnen();
+          variantenZeigen();
+        }).catch(function () {});
       });
     });
     // Ohne diesen Fang klebt die Statuszeile bei einem Fehler irgendwo in der
