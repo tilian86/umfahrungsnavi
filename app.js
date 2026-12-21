@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v55';
+  var STAND = 'v56';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -153,6 +153,9 @@
   // nehmen. Nach Ablauf wird beim naechsten Routing wieder BRouter versucht.
   var brouterPauseBis = 0;
   var eigenPauseBis = 0;
+  // brouter.de hat die Zusatz-Varianten nicht rechtzeitig geliefert: fuenf Minuten
+  // nicht mehr darauf warten (der Rueckhalt fuer den Hauptweg bleibt davon unberuehrt).
+  var fremdLahmBis = 0;
   var rechnerOhne = null;               // im selben Anlauf schon gescheiterte Rechner
   var BROUTER_PAUSE = 10 * 60 * 1000;
   var abseitsZaehler = 0, letzteNeu = 0, laeuft = 0;
@@ -1645,7 +1648,7 @@
     });
     if (!folge.length) return osrmRoute(punkte, lauf);
     var eigen = folge[0] === 'eigen';
-    var fremdFrei = !ohne.fremd && jetzt >= brouterPauseBis;
+    var fremdFrei = !ohne.fremd && jetzt >= brouterPauseBis && jetzt >= fremdLahmBis;
     var fremdProfilWeg = false;
 
     // Das hochgeladene Profil braucht nur brouter.de - erst holen, wenn es
@@ -1794,7 +1797,12 @@
           if (k.durch) return hole(k, 'eigen', nah ? 15000 : 22000);
           if (!nah && !radfahrt) return null;          // nur Rueckhalt fuer weite Strecken
           if (radfahrt || dort.indexOf(k) >= 0) return hole(k, 'eigen', 15000);
-          return fremdFrei ? hole(k, 'fremd', 10000) : null;
+          // 5 s: gesund braucht brouter.de dafuer rund 3 s. Ueberlastet sind es
+          // 7-14 s - und so lange stand die fertige Route sonst unsichtbar herum.
+          return fremdFrei ? hole(k, 'fremd', 5000).then(function (v) {
+            if (!v && jetzt >= fremdLahmBis) fremdLahmBis = Date.now() + EIGEN_PAUSE;
+            return v;
+          }) : null;
         })).then(function (r) { return [haupt].concat(r); });
       });
 

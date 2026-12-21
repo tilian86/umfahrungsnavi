@@ -75,6 +75,14 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v56 (21.12.2026)** — Zwei Funde aus dem Live-Test von v55.
+- Die fertige Route vom eigenen Rechner (0,5 s) blieb 10 s unsichtbar, weil die App auf
+  die Zusatz-Varianten des überlasteten brouter.de wartete. Frist jetzt 5 s; kommt
+  nichts, wird fünf Minuten gar nicht mehr darauf gewartet (`fremdLahmBis`).
+- Der Service Worker löschte beim Update ALLE fremden Cache-Lager – unter
+  `tilian86.github.io` also auch die von Atemfunk & Co. Er räumt jetzt nur noch
+  eigene (`un-v…`) weg.
+
 **v55 (21.12.2026)** — Feste Blitzer vom eigenen Server. Beim Live-Test von v54 waren
 alle öffentlichen Overpass-Server gleichzeitig gestört – zusammen mit dem toten atudo
 hieß das: gar keine Blitzerwarnung.

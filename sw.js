@@ -4,7 +4,7 @@
  * werden, sonst mischt GitHub Pages alte und neue Staende. Sie gehoert
  * zusammen mit den ?v=-Marken in index.html angefasst.
  */
-var VERSION = 'un-v55';
+var VERSION = 'un-v56';
 // Die ?v=-Marke im Geruest MUSS die aus index.html sein - sonst liegt im
 // Cache nur eine Fassung unter falschem Namen, und ohne Netz fehlt direkt
 // nach einem Update das Skript (weisse Seite). Deshalb aus VERSION abgeleitet.
@@ -27,8 +27,11 @@ self.addEventListener('install', function (e) {
 
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (k) {
-    // 'sf-blitzer' gehoert verkehr.js (Datei der festen Blitzer) und bleibt liegen
-    return Promise.all(k.filter(function (n) { return n !== VERSION && n !== 'sf-blitzer'; })
+    // Nur die EIGENEN alten Lager ('un-v...') wegraeumen. Alle Apps unter
+    // tilian86.github.io teilen sich die Lager - bis v55 loeschte Staufunk bei
+    // jedem Update auch die von Atemfunk & Co. 'sf-blitzer' (feste Blitzer,
+    // verkehr.js) bleibt ebenfalls liegen.
+    return Promise.all(k.filter(function (n) { return n.indexOf('un-v') === 0 && n !== VERSION; })
                         .map(function (n) { return caches.delete(n); }));
   }).then(function () { return self.clients.claim(); }));
 });
