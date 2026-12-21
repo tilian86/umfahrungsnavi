@@ -75,6 +75,11 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v58 (21.12.2026)** — Störung direkt am Ziel (oder am Start): BRouter lehnte die
+ganze Anfrage ab („last wpt in restricted area“), die App fiel auf den Ersatzdienst
+und umfuhr gar nichts mehr. Solche Zonen gehen jetzt als sehr teuer statt als gesperrt
+an den Rechner (`NOGO_AM_PUNKT`) – alle anderen Störungen werden weiter umfahren.
+
 **v57 (21.12.2026)** — Die Route steht, sobald der eigene Rechner fertig ist (unter
 einer Sekunde im Nahbereich). Auf die Zusatz-Varianten von brouter.de wird nicht mehr
 gewartet: Sie werden nachgetragen, wenn sie kommen – der gewählte Weg, Führung und

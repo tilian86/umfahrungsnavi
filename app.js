@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v57';
+  var STAND = 'v58';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -1066,14 +1066,26 @@
   // Ohne Gewicht ist die Zone hart gesperrt, mit Gewicht nur teuer.
   // `ohneStau`: nur Hand- und Vollsperren - fuer den Vergleichsweg, der
   // einfach durch den Stau faehrt.
-  function nogoParameter(ohneStau) {
+  // `punkte` (Start, Zwischenziele, Ziel): Liegt einer davon IN einer harten
+  // Sperre, lehnt BRouter die ganze Anfrage ab ("last wpt in restricted
+  // area") - die App fiel dann auf den Ersatzdienst zurueck und umfuhr gar
+  // nichts mehr. Eine Sperrung am Ziel kann man nicht umfahren, nur moeglichst
+  // kurz durchqueren: solche Zonen gehen deshalb als sehr teuer statt als
+  // gesperrt an den Rechner. Nur fuer die Anfrage - der Vergleich mit
+  // `gerechneteNogos` laeuft weiter ohne `punkte`.
+  var NOGO_AM_PUNKT = 500;               // Gewicht einer Sperre, in der ein Wegpunkt liegt
+  function nogoParameter(ohneStau, punkte) {
     var liste = ohneStau
       ? sperren.filter(function (s) { return s.quelle === 'hand' || s.hart; })
       : sperren;
     if (!liste.length) return '';
     return '&nogos=' + liste.map(function (s) {
+      var gewicht = s.gewicht;
+      if (!gewicht && punkte && punkte.some(function (p) {
+        return abstand(p, s.ort) <= s.radius + 50;
+      })) gewicht = NOGO_AM_PUNKT;
       return s.ort[1].toFixed(6) + ',' + s.ort[0].toFixed(6) + ',' + s.radius +
-             (s.gewicht ? ',' + s.gewicht : '');
+             (gewicht ? ',' + gewicht : '');
     }).join('|');
   }
 
@@ -1617,10 +1629,11 @@
 
     var punkte = [standort].concat(stopps.map(function (s) { return s.ort; }), [ziel]);
     var ll = punkte.map(function (p) { return p[1] + ',' + p[0]; }).join('|');
-    var nogos = nogoParameter();
+    var nogosRoh = nogoParameter();        // zum Merken, womit gerechnet wurde
+    var nogos = nogoParameter(false, punkte);
 
     var radfahrt = modus === 'rad';
-    var ohneStau = radfahrt ? nogos : nogoParameter(true);
+    var ohneStau = radfahrt ? nogos : nogoParameter(true, punkte);
     var ausVerkehr = verkehrsAnlass;       // wegen Stau neu gerechnet?
     verkehrsAnlass = false;
 
@@ -1876,7 +1889,7 @@
         // Stau war nur zum Abwaegen da.
         if (nurHaupt) varianten = varianten.slice(0, 1);
         if (varianten.length > 1) auswahlBis = Date.now() + 25000;
-        gerechneteNogos = nogos;
+        gerechneteNogos = nogosRoh;
 
         // Zur zuletzt selbst gewaehlten Art zurueckfinden: erst gleiche Marke
         // (Schleichweg bleibt Schleichweg), sonst aehnliche Laenge.
