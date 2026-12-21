@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v58';
+  var STAND = 'v59';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -364,6 +364,18 @@
     naviModus = !!(fahrmodus && ziel && routePunkte.length && jetzt >= auswahlBis &&
                    (naviModus || tempoKmh >= 12));
     document.body.classList.toggle('navi', naviModus && jetzt >= naviOffenBis);
+    routeKlasse();
+  }
+
+  // "Stau umfahren" gibt es nur mit Strecke - ohne Ziel bliebe der Knopf tot
+  function routeKlasse() {
+    document.body.classList.toggle('route', !!(ziel && routePunkte.length));
+  }
+  // Die Bedienflaechen folgen der Karte: tags hell, mit Nachtansicht dunkel
+  function themaSetzen() {
+    document.body.classList.toggle('nacht', nacht);
+    var m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.content = nacht ? '#171c23' : '#ffffff';
   }
 
   function tempoZoom() {
@@ -661,11 +673,17 @@
     var st = STILE[nacht ? 'nacht' : 'tag'];
     document.body.style.background = st.hg;
     $('karte').style.background = st.hg;
-    karte.setStyle(st.url);
+    // diff:false = Stil immer ganz neu aufbauen. Mit dem Abgleich (Standard)
+    // wirft MapLibre unsere Ebenen weg, meldet aber kein 'style.load' - dann
+    // fehlten Route und Verkehrslinien nach dem Zurueckschalten auf Tag.
+    karte.setStyle(st.url, { diff: false });
     karte.once('style.load', ebenenAnlegen);
+    // Sicherheitsnetz: steht die Karte still und die Ebenen fehlen doch, nachholen
+    karte.once('idle', function () { if (!karte.getSource('routen')) ebenenAnlegen(); });
   }
 
   function routenZeichnen() {
+    setTimeout(routeKlasse, 0);
     if (!karte.getSource('routen')) return;
     var fs = [];
     varianten.forEach(function (v, j) {
@@ -1596,6 +1614,7 @@
   }
 
   function zielLoeschen() {
+    setTimeout(routeKlasse, 0);
     ziel = null; zielName = ''; varianten = []; hinweise = [];
     routePunkte = []; routeRefs = []; blitzer = []; blitzBisS = 0;
     hindernisse = []; hindernisseZeichnen();
@@ -1655,12 +1674,17 @@
     var ohne = rechnerOhne || {};
     rechnerOhne = null;
     var jetzt = Date.now();
-    var folge = (km <= EIGEN_NAH ? ['eigen', 'fremd'] :
-                 km <= EIGEN_WEIT ? ['fremd', 'eigen'] : ['fremd']).filter(function (r) {
+    var folge = (km <= EIGEN_WEIT ? ['eigen', 'fremd'] : ['fremd']).filter(function (r) {
       return !ohne[r] && jetzt >= (r === 'eigen' ? eigenPauseBis : brouterPauseBis);
     });
     if (!folge.length) return osrmRoute(punkte, lauf);
     var eigen = folge[0] === 'eigen';
+    // Weite Strecke (v59): BEIDE Rechner zugleich fragen, der erste gute Weg
+    // gilt. Beide rechnen mit denselben Regeln - es geht nur darum, wer eher
+    // fertig ist (der eigene braucht nach Frankfurt rund 15 s, brouter.de ist
+    // schneller, aber oft ueberlastet). Lieber gruendlich als der Ersatzdienst.
+    var beide = km > EIGEN_NAH && folge.length === 2;
+    if (km > EIGEN_NAH) info('Weite Strecke · rechne gründlich, bis 30 s …');
     var fremdFrei = !ohne.fremd && jetzt >= brouterPauseBis && jetzt >= fremdLahmBis;
     var fremdProfilWeg = false;
 
@@ -1731,7 +1755,7 @@
       // einer Abweichung gern hinter dem Auto ("hinten herum"), ohne Ansage
       // zum Wenden - und nach 40 s heisst es wieder "neu berechnet".
       var richtung = (fahrmodus && kurs !== null && tempoKmh > 10) ? '&heading=' + Math.round(kurs) : '';
-      function hole(k, wo, ms) {
+      function hole(k, wo, ms, mild) {
         var eig = wo === 'eigen';
         return (eig ? Promise.resolve(EIGEN_PROFIL) : profilFremd()).then(function (p) {
           // Upload gescheitert = Ersatzprofil. Varianten damit passen nicht zum
@@ -1771,7 +1795,7 @@
           .catch(function () {
             // Zeit abgelaufen oder kein Netz. Nur beim Hauptweg aussetzen -
             // eine verspaetete Variante ist kein Grund, den Rechner zu meiden.
-            if (k === kandidaten[0]) {
+            if (k === kandidaten[0] && !mild) {
               if (eig) eigenPauseBis = Date.now() + KURZPAUSE;
               else { brouterGrund = 'BRouter antwortet nicht'; brouterPauseBis = Date.now() + KURZPAUSE; }
             }
@@ -1784,8 +1808,26 @@
       // bei jeder Berechnung haben die Drosselung am Leben gehalten.
       // Die Alternativen kommen erst nach, wenn der Hauptweg da ist.
       var nah = km <= EIGEN_NAH;
-      var anfragen = hole(kandidaten[0], eigen ? 'eigen' : 'fremd',
-                          eigen ? (nah ? 12000 : 22000) : 20000).then(function (haupt) {
+      var hauptAnfrage;
+      if (beide) {
+        hauptAnfrage = new Promise(function (fertig) {
+          var offen = 2, entschieden = false;
+          function an(wo) {
+            return function (h) {
+              offen--;
+              if (entschieden) return;
+              if (h) { entschieden = true; eigen = wo === 'eigen'; fertig(h); }
+              else if (!offen) fertig(null);
+            };
+          }
+          hole(kandidaten[0], 'eigen', 38000, true).then(an('eigen'));
+          hole(kandidaten[0], 'fremd', 30000, true).then(an('fremd'));
+        });
+      } else {
+        hauptAnfrage = hole(kandidaten[0], eigen ? 'eigen' : 'fremd',
+                            eigen ? (nah ? 12000 : 38000) : (nah ? 20000 : 30000));
+      }
+      var anfragen = hauptAnfrage.then(function (haupt) {
         if (!haupt) return [null];
         if (kandidaten.length === 1) return [haupt];
         var rest = kandidaten.slice(1);
@@ -1812,8 +1854,14 @@
         // das ueberlastete brouter.de brauchte (v54: 10 s, v56: 5 s).
         var spaeter = [];
         return Promise.all(rest.map(function (k) {
-          if (k.durch) return hole(k, 'eigen', nah ? 15000 : 22000);
-          if (!nah && !radfahrt) return null;          // nur Rueckhalt fuer weite Strecken
+          if (k.durch) return hole(k, 'eigen', nah ? 15000 : 38000);
+          if (!nah && !radfahrt) {
+            // Weite Strecke: der eigene Rechner schafft nur den Hauptweg in
+            // vertretbarer Zeit. EINE echte Alternative ("ohne Autobahn") darf
+            // brouter.de nachliefern - sie wird unten nachgetragen.
+            if (fremdFrei && k.zusatz.indexOf('avoid_motorways') >= 0) spaeter.push(hole(k, 'fremd', 20000));
+            return null;
+          }
           if (radfahrt || dort.indexOf(k) >= 0) return hole(k, 'eigen', 15000);
           if (fremdFrei) spaeter.push(hole(k, 'fremd', 10000));
           return null;
@@ -1839,7 +1887,8 @@
           // Profil bei brouter.de weggeraeumt? Einmal neu hochladen, dann
           // nochmal - nur einmal, und nur wenn es wirklich daran lag (bis v53
           // auch nach jeder Zeitueberschreitung: 20 s Warten fuer nichts).
-          if (!eigen && fremdProfilWeg && !radfahrt && prof !== ERSATZPROFIL && !profilNeuVersucht) {
+          if ((!eigen || beide) && fremdProfilWeg && !radfahrt && !profilNeuVersucht &&
+              (beide || prof !== ERSATZPROFIL)) {
             profilNeuVersucht = true;
             merken('profilid', '');
             return profilBesorgen(true).then(nochmal);
@@ -1847,7 +1896,8 @@
           // Naechster Rechner. Ist keiner mehr uebrig, rechnet in route() der
           // Notlauf: der offene OSRM-Dienst der FOSSGIS. Keine Sperrzonen, kein
           // Schleichweg - aber Karte, Fuehrung und Ansagen bleiben am Leben.
-          ohne[eigen ? 'eigen' : 'fremd'] = true;
+          if (beide) ohne.eigen = ohne.fremd = true;
+          else ohne[eigen ? 'eigen' : 'fremd'] = true;
           return nochmal();
         }
         profilNeuVersucht = false;
@@ -2265,15 +2315,17 @@
                   : (v === schnellste ? 'schnell' : (v === kuerzeste ? 'kurz' : 'Alternative'));
       // Immer eine Zusatzzeile - sonst sind die Kacheln verschieden hoch und
       // die dritte wirkt unfertig
-      var zusatz = modus === 'rad'
-        ? '<br><span class="klein">' + (v.auf || 0) + ' m ↑</span>'
-        : '<br><span class="klein">' + (v.art.wohn / 1000).toFixed(1) + ' km klein</span>';
+      var zusatz = '<span class="klein">' + (modus === 'rad'
+        ? (v.auf || 0) + ' m bergauf'
+        : (v.art.wohn / 1000).toFixed(1).replace('.', ',') + ' km Nebenstr.') + '</span>';
       // Fahrzeit samt Stau auf diesem Weg - sonst wirkt der Weg mitten durch
       // den Stau auf der Kachel schneller als die Umfahrung
       var dauer = Math.round(v.min + stauAuf(v.koord));
-      b.innerHTML = (etikett ? '<b>' + etikett + '</b><br>' : '') +
-                    dauer + ' min<br>' + uhrzeit(dauer) + '<br>' +
-                    v.km.toFixed(1) + ' km' + zusatz;
+      // Die Dauer gross - danach entscheidet man; Ankunft und Laenge darunter
+      b.innerHTML = '<b>' + (etikett || 'Weg') + '</b>' +
+                    '<span class="v-dauer">' + dauer + '<small> min</small></span>' +
+                    '<span class="v-an">an ' + uhrzeit(dauer) + ' · ' +
+                    v.km.toFixed(1).replace('.', ',') + ' km</span>' + zusatz;
       if (i === variante) b.className = 'gewaehlt';
       b.onclick = function () {
         variantenWunsch = { marke: v.marke || '', km: v.km };
@@ -2347,12 +2399,12 @@
 
     variantenZeigen();
     var zusatz = '';
-    if (v.art.wohn > 400) zusatz += ' · ' + (v.art.wohn / 1000).toFixed(1) + ' km kleine Straßen';
-    if (v.art.anlieger > 100) zusatz += ' · ' + (v.art.anlieger / 1000).toFixed(1) + ' km Anlieger';
+    if (v.art.wohn > 400) zusatz += ' · ' + (v.art.wohn / 1000).toFixed(1).replace('.', ',') + ' km kleine Straßen';
+    if (v.art.anlieger > 100) zusatz += ' · ' + (v.art.anlieger / 1000).toFixed(1).replace('.', ',') + ' km Anlieger';
     var stau = stauAufRoute();
     info('→ ' + (zielName || 'Ziel').split(',')[0] + ' · an ' + uhrzeit(v.min + stau) +
          ' · ' + (v.min + stau) + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
-         ' · ' + v.km.toFixed(1) + ' km' + zusatz);
+         ' · ' + v.km.toFixed(1).replace('.', ',') + ' km' + zusatz);
     if (standort) bannerAktualisieren(standort);
     naviMelden();
   }
@@ -2404,7 +2456,7 @@
     }
     teil('st-an', 'an ' + uhrzeit(restMin + stau));
     teil('st-rest', Math.round(restMin + stau) + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
-      ' · ' + (rest / 1000).toFixed(1) + ' km');
+      ' · ' + (rest / 1000).toFixed(1).replace('.', ',') + ' km');
     teil('st-ziel', '→ ' + (zielName || 'Ziel').split(',')[0]);
     // Ohne Verkehrsdaten ist "kein Stau" keine Aussage - dazusagen
     if (verkehrLuecke) teil('st-warn', '⚠ Verkehrsdaten fehlen');
@@ -2931,7 +2983,7 @@
     banner.hidden = false;
     if (zumZiel < 60) {
       banner.classList.add('gleich');
-      $('banner-pfeil').textContent = '🏁';
+      $('banner-pfeil').textContent = '🏁'; $('banner-pfeil').className = '';
       $('banner-pfeil').style.transform = 'none';
       $('banner-entfernung').textContent = 'Ziel';
       $('banner-anweisung').textContent = zielName.split(',')[0] || 'erreicht';
@@ -2952,7 +3004,7 @@
     if (beste === null) {
       var bisZiel = aufStrecke ? Math.max(0, kumWeg[kumWeg.length - 1] - pos.s) : zumZiel;
       banner.classList.remove('gleich');
-      $('banner-pfeil').textContent = '🏁';
+      $('banner-pfeil').textContent = '🏁'; $('banner-pfeil').className = '';
       $('banner-pfeil').style.transform = 'none';
       $('banner-entfernung').textContent = 'in ' + wegText(bisZiel);
       $('banner-anweisung').textContent = 'Ziel · ' + (zielName.split(',')[0] || 'erreicht');
@@ -2967,6 +3019,8 @@
     // Unter 300 m (bei Tempo mehr) gross und orange
     banner.classList.toggle('gleich', besteD < Math.max(modus === 'rad' ? 120 : 300, tempoKmh * 3));
     $('banner-pfeil').textContent = h.kreis ? '↻' : '↑';
+    // Gezeichnet wird der Pfeil per CSS (stil.css) - das Zeichen bleibt fuer Vorleser
+    $('banner-pfeil').className = h.kreis ? 'kreis' : 'pfeil';
     $('banner-pfeil').style.transform =
       h.kreis ? 'none' : 'rotate(' + Math.max(-135, Math.min(135, h.winkel)) + 'deg)';
     $('banner-entfernung').textContent = besteD < 30 ? 'jetzt' : 'in ' + wegText(besteD);
@@ -3975,7 +4029,7 @@
     var k = $('k-folgen');
     k.classList.toggle('an', folgen);
     k.classList.toggle('los', !folgen);
-    k.textContent = folgen ? 'Folgt ✓' : 'Folgen ◎';
+    k.title = folgen ? 'Karte folgt dem Standort' : 'Zurück zum Standort';
   }
   function sheetZeigen(an) {
     $('sheet').hidden = !an;
@@ -4070,6 +4124,7 @@
 
     $('s-nacht').onclick = function () {
       nacht = !nacht;
+      themaSetzen();
       $('s-nacht').textContent = nacht ? 'an' : 'aus';
       schalter('s-nacht', nacht);
       merken('nacht', nacht ? '1' : '0');
@@ -4243,6 +4298,7 @@
   function start() {
     if (naviNativ && window.__funk) window.__funk.an('navi.stand', naviStand);
     nacht       = geholt('nacht', '0') === '1';
+    themaSetzen();
     blitzWarnen = geholt('blitzer', '1') === '1';
     verkehrAn   = geholt('verkehr', '1') === '1';
     verkehrKarteAn = geholt('verkehrkarte', '1') === '1';

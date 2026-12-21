@@ -6,7 +6,7 @@ After=network.target
 User=brouter
 WorkingDirectory=/opt/brouter
 # Segmente, Profile, hochgeladene Profile, Port, höchstens 6 Rechnungen zugleich (die älteste fliegt sonst raus), nur lokal (Caddy davor)
-ExecStart=/usr/bin/java -Xmx768M -Xms128M -Xmn8M -DmaxRunningTime=25 -DuseRFCMimeType=false -cp /opt/brouter/brouter-1.7.11/brouter-1.7.11-all.jar btools.server.RouteServer /opt/brouter/segments4 /opt/brouter/brouter-1.7.11/profiles2 /opt/brouter/customprofiles 17777 6 127.0.0.1
+ExecStart=/usr/bin/java -Xmx768M -Xms128M -Xmn8M -DmaxRunningTime=35 -DuseRFCMimeType=false -cp /opt/brouter/brouter-1.7.11/brouter-1.7.11-all.jar btools.server.RouteServer /opt/brouter/segments4 /opt/brouter/brouter-1.7.11/profiles2 /opt/brouter/customprofiles 17777 6 127.0.0.1
 Restart=always
 RestartSec=5
 MemoryMax=1100M

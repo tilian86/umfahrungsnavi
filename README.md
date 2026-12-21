@@ -75,6 +75,29 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v59 (21.12.2026)** — Oberfläche neu gestaltet und weite Strecken gründlich:
+- **Gestaltung** (`stil.css` neu, `index.html` neu aufgebaut): Abbiegetafel als
+  blaue Karte mit gezeichnetem Pfeil (CSS-Maske, Klassen `pfeil`/`kreis` auf
+  `#banner-pfeil`), kurz vor dem Abbiegen orange. Unten eine Tafel (`#tafel`) mit
+  Suche, Routen-Kacheln (Minuten groß, „an 19:54 · 15,9 km“) und Fußzeile (`#fuss`):
+  Status links, „Stau umfahren“ (nur mit Route, `body.route`) und Menü rechts.
+  Kartenknöpfe rund am rechten Rand (`#seite`), Tempo und Limit links. Menü mit
+  Kacheln, Abschnitten und Schiebern (app.js schreibt weiter „an“/„aus“ hinein,
+  CSS zeigt den Schieber). Alle Farben als Variablen: tags hell, mit Nachtansicht
+  dunkel (`body.nacht`, `themaSetzen`). Alle bisherigen IDs sind geblieben.
+- **Weite Strecken** (über 120 km Luftlinie): Statuszeile sagt „Weite Strecke ·
+  rechne gründlich, bis 30 s …“. Bis 250 km rechnen eigener Rechner (38 s) und
+  brouter.de (30 s) **gleichzeitig**, der erste gilt – kein vorschneller Rückfall
+  auf den Ersatzdienst mehr. Darüber kann nur brouter.de (der eigene Rechner
+  schafft Hamburg/Berlin auch in 60 s nicht – 2 Kerne, mehr Speicher hilft nicht).
+  Server: `maxRunningTime` 25 → 35 s. Gemessen ab Tübingen: Frankfurt 14–18 s,
+  München 12 s, Köln 23–25 s.
+- **Fehler behoben:** Beim Zurückschalten von Nacht- auf Tagansicht verschwanden
+  Route und Verkehrslinien (MapLibre glich den Stil ab, warf die eigenen Ebenen weg
+  und meldete kein `style.load`). Jetzt `setStyle(…, { diff: false })` plus
+  Sicherheitsnetz bei `idle`.
+- Kilometer überall mit Komma.
+
 **v58 (21.12.2026)** — Störung direkt am Ziel (oder am Start): BRouter lehnte die
 ganze Anfrage ab („last wpt in restricted area“), die App fiel auf den Ersatzdienst
 und umfuhr gar nichts mehr. Solche Zonen gehen jetzt als sehr teuer statt als gesperrt

@@ -5,17 +5,17 @@
   <!-- viewport-fit=cover: sonst bleibt unter dem iPhone-Notch ein weisser Balken,
        wenn die App vom Home-Bildschirm im Vollbild startet. -->
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-  <meta name="theme-color" content="#101418">
+  <meta name="theme-color" content="#ffffff">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Staufunk">
-  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=58">
+  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=59">
   <link rel="icon" type="image/png" href="icons/Icon-192.png">
   <link rel="manifest" href="manifest.json">
   <title>Staufunk</title>
-  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=58">
-  <link rel="stylesheet" href="stil.css?v=58">
+  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=59">
+  <link rel="stylesheet" href="stil.css?v=59">
 </head>
 <body>
 
@@ -43,12 +43,20 @@
   </div>
 
   <div id="unten">
-    <!-- Tempo + Limit: als Kind der Leiste sitzt die Ecke immer direkt
-         darueber, egal wie hoch die Leiste gerade ist -->
+    <!-- Tempo + Limit links, Kartenknoepfe rechts: als Kinder der Leiste sitzen
+         sie immer direkt darueber, egal wie hoch die Tafel gerade ist -->
     <div id="tempoecke" hidden>
-      <div id="tempojetzt">–</div>
       <div id="temposchild" hidden>50</div>
+      <div id="tempojetzt">–</div>
     </div>
+    <div id="seite">
+      <button id="k-sprache" title="Ansage" aria-label="Ansage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4z" fill="currentColor"/><path class="welle" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path class="aus" d="M15.5 9.5l5 5m0-5l-5 5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg></button>
+      <button id="k-verkehr" title="Verkehrslage neu prüfen" aria-label="Verkehr"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7.5" y="2.5" width="9" height="19" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="12" cy="7" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="17" r="1.7" fill="currentColor"/></svg></button>
+      <button id="k-uebersicht" title="Ganze Strecke zeigen" aria-label="Übersicht"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 16V11a3 3 0 0 1 3-3h5.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="6.5" cy="18.5" r="2.4" fill="currentColor"/><circle cx="17.5" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.9"/></svg></button>
+      <button id="k-folgen" class="an" title="Karte folgt dem Standort" aria-label="Folgen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 17.5L12 16.6 4.5 20.5z" fill="currentColor"/></svg></button>
+    </div>
+
+    <div id="tafel">
     <div id="suchzeile">
       <input id="suche" type="search" placeholder="Ziel eingeben" autocomplete="off"
              autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
@@ -84,71 +92,62 @@
     <div id="stoppliste" hidden></div>
     <div id="varianten" hidden></div>
 
-    <div id="status">Suche Standort …</div>
-
-    <div id="knoepfe">
-      <button id="k-folgen"  class="an">Folgt ✓</button>
-      <button id="k-sprache">Ansage</button>
-      <button id="k-stau" class="warn">Stau!</button>
-      <button id="k-verkehr">Verkehr</button>
-      <button id="k-uebersicht">Übersicht</button>
-      <button id="k-mehr">Mehr</button>
+    <div id="fuss">
+      <div id="status">Suche Standort …</div>
+      <div id="knoepfe">
+        <button id="k-stau" class="warn">Stau umfahren</button>
+        <button id="k-mehr" title="Einstellungen" aria-label="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      </div>
+    </div>
     </div>
   </div>
 
   <!-- Einstellungen; im Auto selten gebraucht, deshalb ausgeklappt statt fest -->
   <div id="blende" hidden></div>
   <div id="sheet" hidden>
-    <h2>Einstellungen</h2>
+    <div class="blattkopf">
+      <h2>Menü</h2>
+      <button id="s-zu" class="an">Fertig</button>
+    </div>
 
-    <div class="reihe">
-      <span>Fahrzeug</span>
-      <button id="s-modus">🚗 Auto</button>
+    <div class="kacheln">
+      <button id="k-stopp"><i>➕</i>Zwischenziel</button>
+      <button id="s-stau"><i>🚧</i>Stau von Hand</button>
+      <button id="s-leeren"><i>🧹</i>Stopps &amp; Sperren löschen</button>
     </div>
-    <div class="reihe">
-      <span>Nachtkarte</span>
-      <button id="s-nacht">aus</button>
-    </div>
-    <div class="reihe">
-      <span>Blitzer warnen</span>
-      <button id="s-blitzer" class="an">an</button>
-    </div>
-    <div class="reihe">
-      <span>Musik weiterlaufen lassen (Ansage über die Musik)</span>
-      <button id="s-musik" class="an">an</button>
-    </div>
+
+    <h3>Fahren</h3>
+    <div class="gruppe">
+      <div class="reihe"><span>Fahrzeug</span><button id="s-modus" class="wahl">🚗 Auto</button></div>
+      <div class="reihe"><span>Blitzer warnen</span><button id="s-blitzer" class="an">an</button></div>
+      <div class="reihe"><span>Musik läuft bei Ansagen weiter</span><button id="s-musik" class="an">an</button></div>
     <small class="hinweis" id="s-musik-hinweis">Spotify &amp; Co. laufen bei
       Ansagen weiter, die Stimme kommt darüber. Achtung: Dann schaltet der
       Stumm-Schalter am iPhone auch die Ansagen stumm.</small>
-    <div class="reihe" id="s-uhr-reihe" hidden>
-      <span>Apple Watch vibriert (Abbiegen, Stau, Blitzer)</span>
-      <button id="s-uhr" class="an">an</button>
-    </div>
+      <div class="reihe" id="s-uhr-reihe" hidden><span>Apple Watch vibriert (Abbiegen, Stau, Blitzer)</span><button id="s-uhr" class="an">an</button></div>
     <small class="hinweis" id="s-uhr-hinweis" hidden>Nur in den Apps Funkzentrale
       und Werkstatt mit gekoppelter Watch. Die Watch zeigt Pfeil, Meter und Karte
       (Kachel „Navi“ in der Funk-App auf der Watch) und vibriert auch ohne Ansage.
       Bei gesperrtem iPhone kommen die Vibrationen über Mitteilungen.</small>
-    <div class="reihe">
-      <span>Stau automatisch umfahren</span>
-      <button id="s-verkehr" class="an">an</button>
-    </div>
-    <div class="reihe">
-      <span>Verkehrslage auf der Karte</span>
-      <button id="s-verkehrkarte" class="an">an</button>
     </div>
 
-    <div class="reihe">
-      <span>Gute Schotterwege mitplanen</span>
-      <button id="s-schotter">aus</button>
+    <h3>Stau &amp; Karte</h3>
+    <div class="gruppe">
+      <div class="reihe"><span>Stau automatisch umfahren</span><button id="s-verkehr" class="an">an</button></div>
+      <div class="reihe"><span>Verkehrslage auf der Karte</span><button id="s-verkehrkarte" class="an">an</button></div>
+      <div class="reihe"><span>Nachtansicht</span><button id="s-nacht">aus</button></div>
     </div>
-    <div class="reihe">
-      <span>Wirtschaftswege („Agrar frei")</span>
-      <button id="s-feldwege">aus</button>
-    </div>
+
+    <h3>Strecke</h3>
+    <div class="gruppe">
+      <div class="reihe"><span>Gute Schotterwege mitplanen</span><button id="s-schotter">aus</button></div>
+      <div class="reihe"><span>Wirtschaftswege („Agrar frei")</span><button id="s-feldwege">aus</button></div>
     <small class="hinweis">Wirtschaftswege mit „landwirtschaftlicher Verkehr
       frei" sind für Pkw nicht freigegeben – die Nutzung ist deine
       Entscheidung. Schotterwege werden mit 15–18 km/h eingeplant und nur
       gewählt, wenn sie wirklich abkürzen.</small>
+
+    </div>
 
     <label class="feld">
       Ab wie viel Zeitverlust umfahren?
@@ -189,22 +188,14 @@
       <pre id="s-protokoll-text" hidden></pre>
     </div>
 
-    <div class="knopfreihe">
-      <button id="k-stopp">Zwischenziel setzen</button>
-      <button id="s-stau">Stau von Hand setzen</button>
-    </div>
-    <div class="knopfreihe">
-      <button id="s-leeren">Stopps &amp; Sperren löschen</button>
-      <button id="s-zu" class="an">Fertig</button>
-    </div>
     <p id="s-stand"></p>
   </div>
 
-  <script src="vendor/maplibre/maplibre-gl.js?v=58"></script>
-  <script src="verkehr.js?v=58"></script>
+  <script src="vendor/maplibre/maplibre-gl.js?v=59"></script>
+  <script src="verkehr.js?v=59"></script>
   <!-- tut nichts, ausser die Adresse enthaelt ?pruefstand -->
-  <script src="pruefstand.js?v=58"></script>
-  <script src="app.js?v=58"></script>
+  <script src="pruefstand.js?v=59"></script>
+  <script src="app.js?v=59"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {

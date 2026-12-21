@@ -1,201 +1,415 @@
-/* Umfahrungsnavi - Oberflaeche fuers Fahren.
+/* Staufunk - Oberflaeche fuers Fahren (neu gestaltet in v59).
  *
- * Leitgedanke: alles, was waehrend der Fahrt gelesen werden muss, ist gross
- * und steht oben; alles zum Einstellen ist klein und steht unten, wo der
- * Daumen hinreicht.
+ * Leitgedanken:
+ *  - Was man beim Fahren lesen muss, ist gross und steht oben (blaue Tafel).
+ *  - Was man antippt, liegt unten bzw. rechts, wo der Daumen hinreicht, und
+ *    ist mindestens 48 px gross.
+ *  - Die Bedienflaechen folgen der Karte: tags hell, mit Nachtansicht dunkel
+ *    (body.nacht, gesetzt von themaSetzen in app.js). Alle Farben stehen als
+ *    Variablen hier oben - nirgends sonst feste Farbwerte fuer Flaechen/Text.
  */
+:root {
+  --grund: #ffffff;        /* Tafeln, Knoepfe */
+  --mulde: #eef1f5;        /* Eingabefelder, ruhige Flaechen */
+  --text: #11161c;
+  --leise: #5d6875;
+  --linie: rgba(17, 22, 28, .10);
+  --akzent: #1463d8;
+  --akzent-hell: rgba(20, 99, 216, .12);
+  --rot: #d5342a;
+  --orange: #e2740c;
+  --gelb: #f2b21b;
+  --tafel: #0f55c4;        /* Abbiegetafel: Schildblau, tags wie nachts */
+  --schatten: 0 4px 18px rgba(17, 22, 28, .20), 0 1px 3px rgba(17, 22, 28, .12);
+  --rund: 16px;
+  --aus: #c4cbd4;         /* Schieber in Stellung aus */
+  --banner-h: 0px;
+}
+body.nacht {
+  --grund: #1a2028;
+  --mulde: #262e38;
+  --text: #f1f4f7;
+  --leise: #9ba7b4;
+  --linie: rgba(255, 255, 255, .11);
+  --akzent: #4b8ef5;
+  --akzent-hell: rgba(75, 142, 245, .18);
+  --tafel: #12458f;
+  --aus: #47525f;
+  --schatten: 0 4px 18px rgba(0, 0, 0, .55), 0 1px 3px rgba(0, 0, 0, .4);
+}
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0; padding: 0; height: 100%; overflow: hidden;
-  background: #101418; color: #f2f4f6;
+  background: var(--mulde); color: var(--text);
   font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   /* Verhindert das Gummiband-Scrollen von Safari ueber die Karte hinaus */
   overscroll-behavior: none;
   -webkit-user-select: none; user-select: none;
 }
+button { font-family: inherit; color: inherit; cursor: pointer; }
+button:active { filter: brightness(.93); }
 
-#karte { position: absolute; inset: 0; background: #101418; z-index: 0; }
+#karte { position: absolute; inset: 0; background: var(--mulde); z-index: 0; }
 
-/* ------------------------------------------------------------- Abbiegebanner */
-/* Der Banner ueberdeckt oben einen Streifen Karte. Das ist Absicht: waehrend
-   der Fahrt ist die naechste Anweisung wichtiger als der Kartenausschnitt. */
+/* ------------------------------------------------------------ Abbiegetafel */
+/* Schwebt als blaue Tafel ueber der Karte: waehrend der Fahrt ist die naechste
+   Anweisung wichtiger als der Kartenausschnitt darunter. */
 #banner {
   position: absolute; z-index: 500;
-  top: 0; left: 0; right: 0;
-  padding: calc(env(safe-area-inset-top) + 10px) 14px 12px;
-  display: flex; align-items: center; gap: 14px;
-  background: rgba(16, 20, 24, .93);
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(255,255,255,.1);
+  top: calc(env(safe-area-inset-top) + 8px); left: 8px; right: 8px;
+  padding: 12px 16px 12px 12px; border-radius: 20px;
+  display: flex; align-items: center; gap: 12px;
+  background: var(--tafel); color: #fff;
+  box-shadow: var(--schatten);
+  transition: background-color .25s;
 }
-#banner[hidden] { display: none; }
-#banner-pfeil { font-size: 46px; line-height: 1; font-weight: 300; min-width: 52px; text-align: center; }
+#banner-pfeil {
+  flex: none; width: 64px; height: 64px;
+  font-size: 44px; line-height: 64px; text-align: center;
+}
+/* Pfeil und Kreisel sind gezeichnet (kraeftiger als jedes Schriftzeichen);
+   app.js dreht das Element selbst per transform */
+#banner-pfeil.pfeil, #banner-pfeil.kreis {
+  font-size: 0; background: #fff;
+  -webkit-mask: var(--bild) center / 58px no-repeat; mask: var(--bild) center / 58px no-repeat;
+}
+#banner-pfeil.pfeil { --bild: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.5l7.6 8.3h-5V21.5H9.4V10.8h-5z'/%3E%3C/svg%3E"); }
+#banner-pfeil.kreis { --bild: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 4.2V1.2l5.2 4.5L12 10.2V7.4a5.3 5.3 0 1 0 5.3 5.3h3.2A8.5 8.5 0 1 1 12 4.2z'/%3E%3C/svg%3E"); }
 #banner-text { min-width: 0; flex: 1; }
-#banner-entfernung { font-size: 30px; font-weight: 650; letter-spacing: -.02em; }
+#banner-entfernung { font-size: 34px; font-weight: 750; letter-spacing: -.02em; line-height: 1.1; }
 #banner-anweisung {
-  font-size: 17px; opacity: .78; margin-top: 1px;
+  font-size: 17px; opacity: .85; margin-top: 2px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* Kurz vor dem Abbiegepunkt faerbt sich der Banner - das sieht man im
-   Augenwinkel, ohne hinzusehen. */
-#banner.gleich { background: rgba(210, 120, 0, .95); }
-#banner.gleich #banner-entfernung { font-size: 40px; }
-#banner.gleich #banner-pfeil { font-size: 58px; min-width: 62px; }
-#banner.gleich #banner-anweisung { font-size: 20px; opacity: .95; font-weight: 600; }
 /* Wohin: "auf B 27 Richtung Stuttgart" */
 #banner-strasse {
-  font-size: 16px; font-weight: 600; margin-top: 2px;
+  font-size: 18px; font-weight: 650; margin-top: 1px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#banner-strasse[hidden] { display: none; }
-#banner.gleich #banner-strasse { font-size: 18px; }
+#banner-danach { font-size: 14px; opacity: .7; margin-top: 3px; }
 /* "noch 3,1 km auf B 27" - leise, unterste Zeile */
 #banner-aktuell {
-  font-size: 13px; opacity: .55; margin-top: 4px;
+  font-size: 13px; opacity: .65; margin-top: 4px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#banner-aktuell[hidden] { display: none; }
-#banner.gleich #banner-aktuell { opacity: .75; }
+/* Kurz vor dem Abbiegepunkt wird die Tafel orange und groesser - das sieht
+   man im Augenwinkel, ohne hinzusehen. */
+#banner.gleich { background: var(--orange); }
+#banner.gleich #banner-entfernung { font-size: 42px; }
+#banner.gleich #banner-anweisung { font-size: 19px; opacity: 1; font-weight: 600; }
+#banner.gleich #banner-strasse { font-size: 20px; }
+#banner.gleich #banner-aktuell { opacity: .8; }
 
-/* ------------------------------------------------------------- Sperrfahne */
-#sperrfahne {
-  position: absolute; z-index: 500; left: 12px; right: 12px;
+/* Spurleiste in der Tafel */
+#banner-spuren { display: flex; gap: 4px; margin-top: 7px; }
+#banner-spuren span {
+  min-width: 28px; padding: 2px 4px; border-radius: 7px; text-align: center;
+  font-size: 17px; line-height: 23px;
+  background: rgba(255, 255, 255, .16); color: rgba(255, 255, 255, .45);
+}
+#banner-spuren span.an { background: #fff; color: var(--tafel); font-weight: 700; }
+
+/* ------------------------------------------------------------------ Fahnen */
+/* GPS-, Blitzer- und Stauhinweis; stapeln sich unter der Abbiegetafel.
+   --banner-h setzt app.js (bannerHoeheMelden) auf deren echte Hoehe. */
+#fahnen {
+  position: absolute; z-index: 490; left: 8px; right: 8px;
   top: calc(env(safe-area-inset-top) + 8px);
-  padding: 9px 12px; border-radius: 11px;
-  background: rgba(200, 45, 45, .94);
-  font-size: 14px; font-weight: 560; text-align: center;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none;
 }
-#banner:not([hidden]) ~ #sperrfahne { top: calc(var(--banner-h, 108px) + 8px); }
-#sperrfahne[hidden] { display: none; }
+#banner:not([hidden]) ~ #fahnen { top: calc(env(safe-area-inset-top) + 16px + var(--banner-h)); }
+#fahnen > div {
+  max-width: 100%; padding: 9px 16px; border-radius: 999px;
+  font-size: 14px; font-weight: 600; text-align: center; color: #fff;
+  box-shadow: var(--schatten);
+}
+#blitzfahne { background: var(--gelb); color: #201600; font-size: 16px; font-weight: 700; }
+#ersatzfahne { background: #6d4fa3; font-size: 13px; border-radius: 14px; }
+/* die Stoerfahne ist antippbar - die anderen Fahnen nicht */
+#stoerfahne { background: var(--rot); pointer-events: auto; cursor: pointer; }
+#stoerfahne:active { filter: brightness(1.12); }
+#gpsfahne { background: var(--grund); color: var(--text); border: 1px solid var(--linie); }
 
-/* ------------------------------------------------------------- Untere Leiste */
-#unten {
-  position: absolute; z-index: 500; left: 0; right: 0; bottom: 0;
-  padding: 10px 12px calc(env(safe-area-inset-bottom) + 10px);
-  background: linear-gradient(to top, rgba(16,20,24,.96) 62%, rgba(16,20,24,0));
-  display: flex; flex-direction: column; gap: 8px;
+/* ------------------------------------------------------------ Untere Tafel */
+#unten { position: absolute; z-index: 500; left: 0; right: 0; bottom: 0; }
+#tafel {
+  padding: 12px 12px calc(env(safe-area-inset-bottom) + 10px);
+  background: var(--grund); border-radius: 22px 22px 0 0;
+  box-shadow: 0 -2px 16px rgba(17, 22, 28, .16);
+  display: flex; flex-direction: column; gap: 10px;
 }
+body.nacht #tafel { box-shadow: 0 -2px 16px rgba(0, 0, 0, .5); }
 
 #suchzeile { position: relative; display: flex; }
 #suche {
-  flex: 1; min-width: 0;
-  /* rechts Platz fuer Mikrofon UND Loeschknopf */
-  padding: 12px 76px 12px 14px; border-radius: 12px;
-  border: 1px solid rgba(255,255,255,.14);
-  background: rgba(38,44,52,.95); color: #f2f4f6;
-  font-size: 16px;      /* 16px verhindert, dass iOS beim Tippen hineinzoomt */
+  flex: 1; min-width: 0; height: 50px;
+  /* links die Lupe, rechts Platz fuer Mikrofon UND Loeschknopf */
+  padding: 0 84px 0 44px; border-radius: 14px;
+  border: 1.5px solid transparent;
+  background: var(--mulde) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237b8794' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.5'/%3E%3Cpath d='M15.5 15.5L21 21'/%3E%3C/svg%3E") 13px center / 21px no-repeat;
+  color: var(--text);
+  font-size: 17px;      /* ab 16px zoomt iOS beim Tippen nicht hinein */
+  font-family: inherit; outline: none;
   -webkit-appearance: none; appearance: none;
 }
-#suche::placeholder { color: rgba(242,244,246,.45); }
+#suche:focus { border-color: var(--akzent); background-color: var(--grund); }
+#suche::placeholder { color: var(--leise); }
 #suche::-webkit-search-cancel-button { display: none; }
 #suche-loeschen, #suche-sprechen {
   position: absolute; top: 50%; transform: translateY(-50%);
-  width: 34px; height: 34px; border: 0; border-radius: 9px;
-  background: transparent; color: rgba(242,244,246,.6); font-size: 16px;
+  width: 40px; height: 40px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--leise); font-size: 17px;
 }
 #suche-loeschen { right: 4px; }
-#suche-sprechen { right: 38px; font-size: 17px; }
-#suche-sprechen[hidden] { display: none; }
+#suche-sprechen { right: 42px; }
+#suchzeile:has(#suche-loeschen[hidden]) #suche-sprechen { right: 4px; }
 /* hoert zu: rot und pulsierend, damit man es im Augenwinkel sieht */
-#suche-sprechen.hoert { background: rgba(200,45,45,.95); animation: pulsen 1.1s infinite; }
-@keyframes pulsen { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+#suche-sprechen.hoert { background: var(--rot); animation: pulsen 1.1s infinite; }
+@keyframes pulsen { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 
-/* ------------------------------------------------------------- Hausnummer */
-#hausnr, #fav {
-  background: rgba(38,44,52,.98); border-radius: 12px;
-  border: 1px solid rgba(255,255,255,.12); padding: 10px 12px;
-  display: flex; flex-direction: column; gap: 8px;
-}
-#hausnr[hidden], #fav[hidden] { display: none; }
-#hausnr-wo, #fav-wo { font-size: 14px; font-weight: 560; color: rgba(242,244,246,.9);
-             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hausnr-reihe { display: flex; gap: 7px; }
-#hausnr-feld, #fav-feld {
-  flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px;
-  border: 1px solid rgba(255,255,255,.14);
-  background: rgba(24,28,34,.95); color: #f2f4f6;
-  font-size: 16px; font-family: inherit;
-  -webkit-appearance: none; appearance: none;
-}
-.hausnr-reihe button {
-  padding: 10px 14px; border-radius: 10px; font-size: 14px; font-family: inherit;
-  border: 1px solid rgba(255,255,255,.14);
-  background: rgba(38,44,52,.95); color: #f2f4f6;
-}
-#hausnr-los, #fav-los { background: #1f6feb; border-color: #1f6feb; font-weight: 600; }
-
+/* Trefferliste, Hausnummer, Favorit: ruhige Karten in der Tafel */
 #vorschlaege {
   max-height: 42vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
-  border-radius: 12px; background: rgba(38,44,52,.98);
-  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 14px; background: var(--mulde);
 }
-#vorschlaege[hidden] { display: none; }
 #vorschlaege div {
-  padding: 12px 14px; font-size: 15px;
-  border-bottom: 1px solid rgba(255,255,255,.07);
+  padding: 14px 14px; font-size: 16px;
+  border-bottom: 1px solid var(--linie);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 #vorschlaege div:last-child { border-bottom: 0; }
-#vorschlaege div:active { background: rgba(255,255,255,.09); }
+#vorschlaege div:active { background: var(--akzent-hell); }
 /* Favoritenzeile: Name darf gekuerzt werden, das Kreuz bleibt sichtbar */
 #vorschlaege div.mit-weg { display: flex; align-items: center; gap: 6px; padding-right: 2px; }
 #vorschlaege div.mit-weg .txt {
-  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-#vorschlaege div.mit-weg .weg-wert { flex: 0 0 auto; opacity: .75; margin-left: .45em; }
-#vorschlaege .fav-weg {
-  flex: none; padding: 4px 12px; font-size: 15px; color: rgba(242,244,246,.45);
-}
-#vorschlaege .fav-weg:active { color: #ff7b72; }
-
-/* Variantenwahl: drei Kacheln nebeneinander, die ausgewaehlte hebt sich ab */
-#varianten { display: flex; gap: 7px; }
-#varianten[hidden] { display: none; }
-#varianten button {
-  flex: 1; padding: 9px 5px; border-radius: 11px;
-  border: 1px solid rgba(255,255,255,.14);
-  background: rgba(38,44,52,.95); color: #f2f4f6;
-  font-size: 12px; line-height: 1.35; font-family: inherit;
-}
-#varianten button.gewaehlt { background: #1f6feb; border-color: #1f6feb; }
-#varianten button b { font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; }
-#varianten button .warn { color: #ffb454; }
-#varianten button.gewaehlt .warn { color: #ffe0b0; }
-
-#status {
-  font-size: 12.5px; opacity: .72; min-height: 17px;
+  flex: 1; min-width: 0; padding: 0; border: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+#vorschlaege div.mit-weg .weg-wert { flex: 0 0 auto; padding: 0; border: 0; color: var(--leise); margin-left: .45em; }
+#vorschlaege .fav-weg { flex: none; padding: 4px 14px; border: 0; font-size: 16px; color: var(--leise); }
+#vorschlaege .fav-weg:active { color: var(--rot); background: none; }
 
-#knoepfe { display: flex; gap: 7px; }
-#knoepfe button {
-  flex: 1; padding: 11px 2px; border-radius: 11px; min-width: 0;
-  border: 1px solid rgba(255,255,255,.14);
-  background: rgba(38,44,52,.95); color: #f2f4f6;
-  font-size: 12.5px; font-family: inherit;
+#hausnr, #fav {
+  background: var(--mulde); border-radius: 14px; padding: 12px;
+  display: flex; flex-direction: column; gap: 9px;
 }
-#knoepfe button.an { background: #1f6feb; border-color: #1f6feb; }
+#hausnr-wo, #fav-wo {
+  font-size: 15px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hausnr-reihe { display: flex; gap: 8px; }
+#hausnr-feld, #fav-feld {
+  flex: 1; min-width: 0; height: 46px; padding: 0 12px; border-radius: 12px;
+  border: 1.5px solid var(--linie); background: var(--grund); color: var(--text);
+  font-size: 17px; font-family: inherit; outline: none;
+  -webkit-appearance: none; appearance: none;
+}
+#hausnr-feld:focus, #fav-feld:focus { border-color: var(--akzent); }
+.hausnr-reihe button {
+  height: 46px; padding: 0 14px; border-radius: 12px; font-size: 15px;
+  border: 1.5px solid var(--linie); background: var(--grund);
+}
+#hausnr-los, #fav-los { background: var(--akzent); border-color: var(--akzent); color: #fff; font-weight: 650; }
+
+/* Zwischenziele als Marken */
+#stoppliste { display: flex; flex-wrap: wrap; gap: 6px; }
+#stoppliste button {
+  min-height: 36px; padding: 6px 12px; border-radius: 999px; font-size: 14px;
+  border: 0; background: var(--mulde);
+}
+#stoppliste button b { color: var(--orange); margin-right: 3px; }
+#stoppliste button span { color: var(--leise); margin-left: 6px; }
+
+/* Routenwahl: Karten nebeneinander, die Dauer gross - danach entscheidet man */
+#varianten { display: flex; gap: 8px; }
+#varianten button {
+  flex: 1; min-width: 0; padding: 9px 6px 10px; border-radius: 16px;
+  border: 2px solid transparent; background: var(--mulde);
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  font-size: 13px; line-height: 1.3;
+}
+#varianten button b {
+  font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--leise);
+}
+#varianten .v-dauer { font-size: 26px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; }
+#varianten .v-dauer small { font-size: 14px; font-weight: 600; letter-spacing: 0; }
+#varianten .v-an { color: var(--leise); white-space: nowrap; }
+#varianten .klein { font-size: 12px; color: var(--orange); white-space: nowrap; }
+#varianten button.gewaehlt { border-color: var(--akzent); background: var(--akzent-hell); }
+#varianten button.gewaehlt b, #varianten button.gewaehlt .v-dauer { color: var(--akzent); }
+
+/* Fusszeile: links Ankunft bzw. Hinweis, rechts Stau-Knopf und Menue */
+#fuss { display: flex; align-items: center; gap: 10px; min-height: 48px; }
+#status {
+  flex: 1; min-width: 0; font-size: 14.5px; line-height: 1.3; color: var(--leise);
+  /* hoechstens zwei Zeilen - neben den Knoepfen ist wenig Platz */
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+#status span + span::before { content: ' · '; }
+#status .st-an { color: var(--text); font-weight: 700; }
+#status .st-warn { color: var(--orange); }
+#knoepfe { flex: none; display: flex; gap: 8px; }
+#knoepfe button { height: 48px; border: 0; border-radius: 999px; font-size: 15px; font-weight: 650; }
+#k-stau { display: none; padding: 0 16px; background: var(--rot); color: #fff; }
+body.route #k-stau { display: block; }
+#k-mehr { width: 48px; background: var(--mulde); display: grid; place-items: center; }
+#k-mehr svg { width: 24px; height: 24px; }
+
+/* Fahren (naviModusPruefen): nur noch Ankunft gross + Knoepfe */
+body.navi #suchzeile, body.navi #vorschlaege, body.navi #hausnr, body.navi #fav,
+body.navi #stoppliste, body.navi #varianten { display: none; }
+body.navi #status:has(.st-an) {
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 0;
+  white-space: normal; color: var(--text);
+}
+body.navi #status span::before { content: none; }
+body.navi #status .st-an { font-size: 30px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; }
+body.navi #status .st-rest { font-size: 16px; font-weight: 600; color: var(--leise); }
+body.navi #status .st-ziel, body.navi #status .st-warn {
+  flex-basis: 100%; font-size: 14px; color: var(--leise);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+body.navi #status .st-warn { color: var(--orange); }
+
+/* --------------------------------------------- Kartenknoepfe rechts am Rand */
+#seite {
+  position: absolute; z-index: 495; right: 10px; bottom: calc(100% + 12px);
+  display: flex; flex-direction: column; gap: 10px;
+}
+#seite button {
+  width: 50px; height: 50px; border: 0; border-radius: 50%;
+  background: var(--grund); color: var(--leise);
+  box-shadow: var(--schatten); display: grid; place-items: center;
+}
+#seite svg { width: 26px; height: 26px; }
+#seite button.an { color: var(--akzent); }
+/* Ansage: aus = Kreuz statt Schallwellen */
+#k-sprache .welle, #k-sprache.an .aus { display: none; }
+#k-sprache.an .welle { display: inline; }
 /* Folgen aus: auffaellig, damit man es sieht und mit einem Tipp zurueckholt */
-#knoepfe button.los { background: #b86a00; border-color: #e08a10; color: #fff; font-weight: 650; }
-#knoepfe button.warn { background: #c82d2d; border-color: #c82d2d; }
+#seite button.los { background: var(--akzent); color: #fff; width: 58px; height: 58px; margin-left: -8px; }
+#seite button.warn { background: var(--rot); color: #fff; }
 
-/* Leaflet-Bedienelemente aus dem Weg raeumen - beim Fahren nutzt man sie nicht */
-.leaflet-control-container .leaflet-top { top: calc(env(safe-area-inset-top) + 4px); }
-.leaflet-control-zoom { display: none; }
-.leaflet-control-attribution {
-  background: rgba(16,20,24,.6) !important; color: rgba(242,244,246,.55) !important;
-  font-size: 9px !important;
+/* ------------------------------------------------- Tempo und Tempolimit */
+#tempoecke {
+  position: absolute; z-index: 495; left: 10px; bottom: calc(100% + 12px);
+  display: flex; gap: 8px; align-items: flex-end;
 }
-.leaflet-control-attribution a { color: rgba(242,244,246,.75) !important; }
+#tempojetzt {
+  width: 62px; height: 62px; border-radius: 50%; text-align: center;
+  background: var(--grund); color: var(--text);
+  font-size: 23px; font-weight: 750; letter-spacing: -.02em; line-height: 1;
+  box-shadow: var(--schatten);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+#tempojetzt::after { content: 'km/h'; font-size: 10px; font-weight: 600; color: var(--leise); margin-top: 2px; letter-spacing: 0; }
+#temposchild {
+  width: 56px; height: 56px; border-radius: 50%;
+  background: #fff; color: #111; text-align: center;
+  font: 800 21px/46px -apple-system, sans-serif;
+  border: 5px solid #d63430;
+  box-shadow: var(--schatten);
+}
+/* Deutlich zu schnell: die eigene Tempoanzeige wird rot - ruhig, ohne Blinken */
+#tempojetzt.drueber { background: var(--rot); color: #fff; }
+#tempojetzt.drueber::after { color: rgba(255, 255, 255, .85); }
 
-/* Eigener Standortpunkt statt Leaflet-Nadel: bei Navigation zeigt der Kegel
-   die Fahrtrichtung, die Nadel koennte das nicht. */
+/* ------------------------------------------------------------------ Menue */
+#blende { position: absolute; inset: 0; z-index: 600; background: rgba(8, 12, 18, .45); }
+#sheet {
+  position: absolute; z-index: 601; left: 0; right: 0; bottom: 0;
+  max-height: 90vh; max-height: 90dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 0 14px calc(env(safe-area-inset-bottom) + 18px);
+  background: var(--mulde); border-radius: 22px 22px 0 0;
+  display: flex; flex-direction: column; gap: 10px;
+}
+#sheet .blattkopf {
+  position: sticky; top: 0; z-index: 1; margin: 0 -14px; padding: 14px 14px 10px;
+  background: var(--mulde);
+  display: flex; align-items: center; justify-content: space-between;
+}
+#sheet h2 { margin: 0; font-size: 22px; font-weight: 750; }
+#sheet h3 {
+  margin: 8px 4px -4px; font-size: 12.5px; font-weight: 700; letter-spacing: .05em;
+  text-transform: uppercase; color: var(--leise);
+}
+#sheet button {
+  min-height: 44px; padding: 9px 14px; border-radius: 12px; font-size: 15px;
+  border: 0; background: var(--grund);
+}
+#sheet #s-zu, #sheet button.wahl.an { background: var(--akzent); color: #fff; font-weight: 650; border-radius: 999px; padding: 9px 18px; }
+#sheet button.warn { background: var(--rot); color: #fff; }
+
+/* Die drei haeufigen Handgriffe als Kacheln ganz oben */
+#sheet .kacheln { display: flex; gap: 8px; }
+#sheet .kacheln button {
+  flex: 1; min-width: 0; padding: 12px 6px; border-radius: var(--rund);
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  font-size: 13px; line-height: 1.25; font-weight: 600;
+}
+#sheet .kacheln i { font-style: normal; font-size: 22px; color: var(--akzent); }
+
+#sheet .gruppe { background: var(--grund); border-radius: var(--rund); padding: 0 14px; }
+#sheet .reihe {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 54px; padding: 8px 0; border-top: 1px solid var(--linie);
+}
+#sheet .gruppe > .reihe:first-child { border-top: 0; }
+#sheet .reihe span { font-size: 16px; }
+#sheet .reihe button.wahl { background: var(--mulde); border-radius: 999px; white-space: nowrap; }
+/* an/aus als Schieber: app.js schreibt weiter "an"/"aus" hinein (fuer Vorleser),
+   gezeigt wird der Knubbel */
+#sheet .reihe button:not(.wahl) {
+  flex: none; position: relative; width: 52px; height: 32px; min-height: 0; padding: 0;
+  border-radius: 999px; background: var(--aus); font-size: 0; transition: background-color .15s;
+}
+#sheet .reihe button:not(.wahl)::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 26px; height: 26px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3);
+  transition: transform .15s;
+}
+#sheet .reihe button.an:not(.wahl) { background: var(--akzent); }
+#sheet .reihe button.an:not(.wahl)::after { transform: translateX(20px); }
+#sheet .hinweis {
+  display: block; font-size: 12.5px; color: var(--leise); line-height: 1.45;
+  padding: 0 0 12px; margin-top: -4px;
+}
+
+#sheet .feld {
+  display: flex; flex-direction: column; gap: 8px; font-size: 16px;
+  background: var(--grund); border-radius: var(--rund); padding: 12px 14px;
+}
+#sheet .feld small { font-size: 12.5px; color: var(--leise); line-height: 1.45; font-weight: 400; }
+#sheet select, #sheet input {
+  height: 46px; padding: 0 12px; border-radius: 12px; font-size: 16px; font-family: inherit;
+  border: 1.5px solid var(--linie); background: var(--mulde); color: var(--text);
+  -webkit-appearance: none; appearance: none; width: 100%; outline: none;
+}
+#sheet select:focus, #sheet input:focus { border-color: var(--akzent); }
+#sheet .kompass-link {
+  display: block; padding: 14px; border-radius: var(--rund);
+  background: var(--grund); color: inherit; text-decoration: none; font-size: 15px;
+}
+#sheet .knopfreihe { display: flex; gap: 8px; }
+#sheet .knopfreihe button { flex: 1; }
+#s-protokoll-text {
+  max-height: 40vh; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 12px;
+  background: var(--grund); font-size: 10.5px; line-height: 1.4; white-space: pre-wrap;
+}
+#s-stand { margin: 6px 0 0; text-align: center; font-size: 12px; color: var(--leise); }
+
+/* ----------------------------------------------------------- Kartenzeichen */
+/* Marker sind viewport-fest (MapLibre haelt sie aufrecht). Der Kegel zeigt
+   beim Fahren die Richtung. */
 .ich-punkt {
-  width: 20px; height: 20px; border-radius: 50%;
-  background: #1f6feb; border: 3px solid #fff;
-  box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 2px 6px rgba(0,0,0,.5);
+  width: 22px; height: 22px; border-radius: 50%;
+  background: #1463d8; border: 3px solid #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .25), 0 2px 8px rgba(0, 0, 0, .45);
 }
 /* Kein frischer GPS-Punkt: grau statt blau - der Punkt steht nur noch dort,
    wo er zuletzt war */
@@ -203,192 +417,49 @@ html, body {
 .ich-kegel {
   width: 0; height: 0;
   border-left: 13px solid transparent; border-right: 13px solid transparent;
-  border-bottom: 26px solid rgba(31,111,235,.45);
+  border-bottom: 26px solid rgba(20, 99, 216, .45);
   /* sitzt mit anchor bottom auf dem Standort, 10px Abstand zum Punkt */
   margin-bottom: 10px;
 }
-
-/* ------------------------------------------------------- Zweitzeile im Banner */
-#banner-danach { font-size: 14px; opacity: .55; margin-top: 2px; }
-#banner-danach[hidden] { display: none; }
-
-/* ---------------------------------------------------------------- Fahnen */
-/* Blitzer- und Stauhinweis; stapeln sich unter dem Abbiegebanner. */
-#fahnen {
-  position: absolute; z-index: 490; left: 12px; right: 12px;
-  top: calc(env(safe-area-inset-top) + 8px);
-  display: flex; flex-direction: column; gap: 6px; pointer-events: none;
-}
-/* --banner-h setzt app.js (bannerHoeheMelden) auf die echte Bannerhoehe */
-#banner:not([hidden]) ~ #fahnen { top: calc(var(--banner-h, 108px) + 8px); }
-#fahnen > div { padding: 8px 12px; border-radius: 11px; font-size: 13.5px;
-                font-weight: 560; text-align: center; }
-/* die Stoerfahne ist antippbar - die anderen Fahnen nicht */
-#stoerfahne { pointer-events: auto; cursor: pointer; }
-#stoerfahne:active { filter: brightness(1.15); }
-#fahnen > div[hidden] { display: none; }
-#blitzfahne { background: rgba(230, 170, 20, .95); color: #1a1400; }
-#ersatzfahne { background: rgba(120, 90, 160, .95); font-size: 12.5px; }
-#stoerfahne { background: rgba(200, 45, 45, .94); }
-#gpsfahne { background: rgba(60, 66, 74, .95); border: 1px solid rgba(255,255,255,.2); }
-
-/* ------------------------------------------------------------ Zwischenziele */
-#stoppliste { display: flex; flex-wrap: wrap; gap: 6px; }
-#stoppliste[hidden] { display: none; }
-#stoppliste button {
-  padding: 6px 10px; border-radius: 9px; font-size: 12.5px; font-family: inherit;
-  border: 1px solid rgba(255,255,255,.14); background: rgba(38,44,52,.95); color: #f2f4f6;
-}
-#stoppliste button b { color: #ffb454; margin-right: 3px; }
-#stoppliste button span { opacity: .5; margin-left: 5px; }
-
 .stopp-punkt {
-  width: 26px; height: 26px; border-radius: 50%;
-  background: #ffb454; border: 2px solid #fff; color: #1a1400;
-  font: 650 13px/22px -apple-system, sans-serif; text-align: center;
-  box-shadow: 0 2px 5px rgba(0,0,0,.45);
+  width: 28px; height: 28px; border-radius: 50%;
+  background: #f59e0b; border: 2px solid #fff; color: #201600;
+  font: 700 14px/24px -apple-system, sans-serif; text-align: center;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .4);
 }
 .blitz-punkt {
-  width: 22px; height: 22px; border-radius: 50%;
-  background: #e6aa14; border: 2px solid #fff; color: #1a1400;
-  font: 650 10px/18px -apple-system, sans-serif; text-align: center;
-  box-shadow: 0 1px 4px rgba(0,0,0,.45);
+  width: 24px; height: 24px; border-radius: 50%;
+  background: #f2b21b; border: 2px solid #fff; color: #201600;
+  font: 700 11px/20px -apple-system, sans-serif; text-align: center;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, .4);
 }
-
-#varianten button .klein { color: #ffb454; font-size: 11px; }
-#varianten button.gewaehlt .klein { color: #ffe0b0; }
-#knoepfe button.warn, #sheet button.warn { background: #c82d2d; border-color: #c82d2d; }
-
-/* ---------------------------------------------------------- Einstellungen */
-#blende { position: absolute; inset: 0; z-index: 600; background: rgba(0,0,0,.5); }
-#blende[hidden] { display: none; }
-
-#sheet {
-  position: absolute; z-index: 601; left: 0; right: 0; bottom: 0;
-  max-height: 88vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
-  padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
-  background: #1a1f26; border-radius: 18px 18px 0 0;
-  border-top: 1px solid rgba(255,255,255,.12);
-  display: flex; flex-direction: column; gap: 12px;
-}
-#sheet[hidden] { display: none; }
-#sheet h2 { margin: 0; font-size: 17px; font-weight: 650; }
-
-#sheet .reihe { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-#sheet .reihe[hidden], #sheet .hinweis[hidden] { display: none; }
-#sheet .reihe span { font-size: 14.5px; }
-#sheet .reihe button { min-width: 62px; }
-
-#sheet button {
-  padding: 9px 12px; border-radius: 10px; font-size: 13.5px; font-family: inherit;
-  border: 1px solid rgba(255,255,255,.14); background: rgba(38,44,52,.95); color: #f2f4f6;
-}
-#sheet button.an { background: #1f6feb; border-color: #1f6feb; }
-#sheet .knopfreihe { display: flex; gap: 8px; }
-#sheet .knopfreihe button { flex: 1; }
-
-#sheet .feld { display: flex; flex-direction: column; gap: 6px; font-size: 14.5px; }
-#sheet .feld small { font-size: 11.5px; opacity: .6; line-height: 1.45; font-weight: 400; }
-#sheet select, #sheet input {
-  padding: 10px 12px; border-radius: 10px; font-size: 16px; font-family: inherit;
-  border: 1px solid rgba(255,255,255,.14); background: rgba(38,44,52,.95); color: #f2f4f6;
-  -webkit-appearance: none; appearance: none; width: 100%;
-}
-
 /* Mobile Blitzer stechen heraus - die wechseln taeglich */
 .blitz-punkt.mobil { background: #e6452e; color: #fff; }
-
-/* Marker sind viewport-fest (MapLibre haelt sie aufrecht) */
-.ziel-punkt { font-size: 30px; line-height: 34px; text-align: center;
-              filter: drop-shadow(0 2px 3px rgba(0,0,0,.6)); }
-
-/* ------------------------------------------------- Tempo und Tempolimit */
-#tempoecke {
-  position: absolute; z-index: 495; right: 10px; bottom: calc(100% + 10px);
-  display: flex; flex-direction: column; gap: 7px; align-items: center;
+.hind-punkt {
+  width: 24px; height: 24px; border-radius: 8px;
+  background: #f59e0b; border: 2px solid #fff;
+  font: 13px/20px -apple-system, sans-serif; text-align: center;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, .4);
 }
-#tempoecke[hidden] { display: none; }
-#tempojetzt {
-  min-width: 52px; padding: 8px 6px; border-radius: 13px; text-align: center;
-  background: rgba(16,20,24,.88); color: #fff;
-  font-size: 21px; font-weight: 700; letter-spacing: -.02em;
-  border: 1px solid rgba(255,255,255,.18);
-}
-#temposchild {
-  width: 52px; height: 52px; border-radius: 50%;
-  background: #fff; color: #111; text-align: center;
-  font: 800 21px/44px -apple-system, sans-serif;
-  border: 5px solid #d63430;
-  box-shadow: 0 2px 8px rgba(0,0,0,.4);
-}
-#temposchild[hidden] { display: none; }
-/* Deutlich zu schnell: die eigene Tempoanzeige wird rot - ruhig, ohne Blinken */
-#tempojetzt.drueber { background: rgba(214, 52, 48, .92); border-color: #d63430; }
-
-.maplibregl-ctrl-attrib { background: rgba(16,20,24,.6) !important; }
-.maplibregl-ctrl-attrib, .maplibregl-ctrl-attrib a { color: rgba(242,244,246,.6) !important; font-size: 9px !important; }
-.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-top-left { display: none; }
-
-/* Spurleiste im Banner */
-#banner-spuren { display: flex; gap: 4px; margin-top: 6px; }
-#banner-spuren[hidden] { display: none; }
-#banner-spuren span {
-  min-width: 26px; padding: 2px 4px; border-radius: 6px; text-align: center;
-  font-size: 16px; line-height: 22px;
-  background: rgba(255,255,255,.12); color: rgba(255,255,255,.4);
-}
-#banner-spuren span.an { background: #1f6feb; color: #fff; }
-
-#s-protokoll-text {
-  max-height: 40vh; overflow: auto; margin: 8px 0 0; padding: 8px; border-radius: 8px;
-  background: rgba(255,255,255,.06); font-size: 10.5px; line-height: 1.4; white-space: pre-wrap;
-}
-#s-stand { margin: 10px 0 0; text-align: center; font-size: 11.5px; opacity: .5; }
-#sheet .hinweis { font-size: 11.5px; opacity: .6; line-height: 1.45; margin-top: -4px; }
-#sheet .kompass-link {
-  display: block; margin: 4px 0 12px; padding: 11px 12px; border-radius: 10px;
-  background: rgba(255,255,255,.07); color: inherit; text-decoration: none; font-size: 14px;
-}
+.ziel-punkt { font-size: 32px; line-height: 36px; text-align: center;
+              filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .5)); }
 
 /* Menue am langen Druck auf die Karte */
 #kartenmenue {
-  position: absolute; z-index: 700; width: 160px;
-  display: flex; flex-direction: column; gap: 1px; overflow: hidden;
-  border-radius: 12px; background: rgba(30,36,44,.98);
-  border: 1px solid rgba(255,255,255,.16);
-  box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  position: absolute; z-index: 700; width: 190px;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: var(--rund); background: var(--grund); box-shadow: var(--schatten);
 }
 #kartenmenue button {
-  padding: 12px 14px; border: 0; background: transparent; color: #f2f4f6;
-  font: 15px -apple-system, sans-serif; text-align: left;
-  border-bottom: 1px solid rgba(255,255,255,.08);
+  min-height: 48px; padding: 12px 16px; border: 0; background: transparent;
+  font-size: 16px; text-align: left; border-bottom: 1px solid var(--linie);
 }
 #kartenmenue button:last-child { border-bottom: 0; }
-#kartenmenue button.ab { color: rgba(242,244,246,.5); }
-#kartenmenue button.ernst { color: #ff9c8a; }
-#kartenmenue button:active { background: rgba(255,255,255,.1); }
+#kartenmenue button.ab { color: var(--leise); }
+#kartenmenue button.ernst { color: var(--rot); }
+#kartenmenue button:active { background: var(--akzent-hell); }
 
-/* Navigationsmodus (naviModusPruefen): beim Fahren nur Ankunftszeile + Knoepfe */
-body.navi #suchzeile, body.navi #vorschlaege, body.navi #hausnr, body.navi #fav,
-body.navi #stoppliste, body.navi #varianten { display: none; }
-body.navi #status { font-size: 16px; opacity: 1; }
-#status span + span::before { content: ' · '; }
-/* Navimodus: Ankunft + Rest gross und gut lesbar, Ziel und Warnung darunter (v53) */
-body.navi #status:has(.st-an) {
-  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; row-gap: 2px;
-  white-space: normal; min-height: 0;
-}
-body.navi #status span::before { content: none; }
-body.navi #status .st-an { font-size: 28px; font-weight: 700; letter-spacing: -.3px; }
-body.navi #status .st-rest { font-size: 20px; font-weight: 600; }
-body.navi #status .st-ziel, body.navi #status .st-warn {
-  flex-basis: 100%; font-size: 15px; opacity: .75;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-body.navi #status .st-warn { color: #ffb454; opacity: 1; }
-.hind-punkt {
-  width: 22px; height: 22px; border-radius: 6px;
-  background: #ffb454; border: 2px solid #fff;
-  font: 12px/18px -apple-system, sans-serif; text-align: center;
-  box-shadow: 0 1px 4px rgba(0,0,0,.45);
-}
+.maplibregl-ctrl-attrib { background: rgba(255, 255, 255, .55) !important; }
+body.nacht .maplibregl-ctrl-attrib { background: rgba(16, 20, 24, .6) !important; }
+.maplibregl-ctrl-attrib, .maplibregl-ctrl-attrib a { color: var(--leise) !important; font-size: 9px !important; }
+.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-top-left { display: none; }
