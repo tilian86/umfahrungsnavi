@@ -21,8 +21,35 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v53';
+  var STAND = 'v54';
   var BROUTER = 'https://brouter.de/brouter';
+  // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
+  // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
+  // Abbruch ("killed by thread-priority-watchdog") - dann lief die App im
+  // Notlauf, und der kann keine Staus umfahren. Der eigene Rechner antwortet
+  // in 1 bis 6 s und drosselt nicht. Er nimmt nur Anfragen dieser Seite an
+  // (Caddy prueft die Herkunft). Karten: Mitteleuropa.
+  //
+  // Der Server hat nur zwei Kerne (gemessen 21.12.2026: Hauptweg allein
+  // 30 km 2,6 s, 80 km 4,8 s, 140 km 5,3 s, 170 km 14 s; VIER Rechnungen
+  // gleichzeitig schon bei 30 km 10 bis 20 s). Deshalb die Arbeitsteilung:
+  // - bis EIGEN_NAH km Luftlinie rechnet er Hauptweg, Vergleichsweg durch den
+  //   Stau und EINE Variante; die uebrigen Varianten steuert brouter.de bei
+  //   (kommen sie nicht rechtzeitig, gibt es eben weniger Auswahl).
+  // - bis EIGEN_WEIT zuerst brouter.de, der eigene nur als Rueckhalt
+  //   (Hauptweg + Vergleichsweg) - immer noch besser als der Notlauf, der
+  //   keine Staus umfahren kann.
+  // - darueber wie bis v53 nur brouter.de, dann Notlauf.
+  var BROUTER_EIGEN = 'https://staufunk.46-225-133-113.sslip.io/brouter';
+  // = profil/umfahrung.brf, liegt auf dem Server als profiles2/staufunk3.brf.
+  // Bei jeder Aenderung am Profil: Datei unter neuem Namen aufspielen
+  // (server/aufspielen.sh) und hier mitzaehlen.
+  var EIGEN_PROFIL = 'staufunk3';
+  var EIGEN_NAH = 120, EIGEN_WEIT = 250;
+  var EIGEN_PAUSE = 5 * 60 * 1000;      // Dienst meldet Fehler: so lange brouter.de
+  // Zeitueberschreitung kann auch ein Funkloch sein - nur kurz aussetzen,
+  // damit nicht jede Neuberechnung wieder die volle Wartezeit kostet.
+  var KURZPAUSE = 60 * 1000;
   var PROFIL_DATEI = 'profil/umfahrung.brf';
   var ERSATZPROFIL = 'car-fast';        // falls der Upload scheitert
 
@@ -125,6 +152,8 @@
   // die Sperre eher. Deshalb Pause einlegen und solange den Ersatzdienst
   // nehmen. Nach Ablauf wird beim naechsten Routing wieder BRouter versucht.
   var brouterPauseBis = 0;
+  var eigenPauseBis = 0;
+  var rechnerOhne = null;               // im selben Anlauf schon gescheiterte Rechner
   var BROUTER_PAUSE = 10 * 60 * 1000;
   var abseitsZaehler = 0, letzteNeu = 0, laeuft = 0;
   var vorschlagTimer = null, letzteSuche = 0;
@@ -1601,9 +1630,39 @@
     var nurHaupt = !!(fahrmodus && varianten.length && !schleichErzwingen && !alternativenGewuenscht);
     alternativenGewuenscht = false;
 
-    if (Date.now() < brouterPauseBis) return osrmRoute(punkte, lauf);
+    // Welcher Rechner? Siehe Erklaerung bei BROUTER_EIGEN. Scheitert der
+    // erste, ruft sich route() mit `rechnerOhne` selbst noch einmal auf und
+    // nimmt den naechsten; ist keiner mehr uebrig, rechnet der Notlauf.
+    var km = 0;
+    for (var pi = 1; pi < punkte.length; pi++) km += abstand(punkte[pi - 1], punkte[pi]) / 1000;
+    var wollteAlternativen = !nurHaupt;
+    var ohne = rechnerOhne || {};
+    rechnerOhne = null;
+    var jetzt = Date.now();
+    var folge = (km <= EIGEN_NAH ? ['eigen', 'fremd'] :
+                 km <= EIGEN_WEIT ? ['fremd', 'eigen'] : ['fremd']).filter(function (r) {
+      return !ohne[r] && jetzt >= (r === 'eigen' ? eigenPauseBis : brouterPauseBis);
+    });
+    if (!folge.length) return osrmRoute(punkte, lauf);
+    var eigen = folge[0] === 'eigen';
+    var fremdFrei = !ohne.fremd && jetzt >= brouterPauseBis;
+    var fremdProfilWeg = false;
 
-    var kette = (radfahrt ? Promise.resolve('trekking') : profilBesorgen(false)).then(function (prof) {
+    // Das hochgeladene Profil braucht nur brouter.de - erst holen, wenn es
+    // wirklich gebraucht wird (der Upload kostet sonst einen Umlauf).
+    var fremdProfil = null;
+    function profilFremd() {
+      if (!fremdProfil) fremdProfil = radfahrt ? Promise.resolve('trekking') : profilBesorgen(false);
+      return fremdProfil;
+    }
+    function nochmal() {
+      verkehrsAnlass = ausVerkehr;
+      alternativenGewuenscht = wollteAlternativen;
+      rechnerOhne = ohne;
+      return route();
+    }
+
+    var kette = (eigen ? Promise.resolve(EIGEN_PROFIL) : profilFremd()).then(function (prof) {
       // Mehrere Kandidaten, damit am Ende wirklich drei *verschiedene* übrig
       // bleiben. BRouters Alternativen ähneln sich oft; die Anfrage ohne
       // Autobahn bringt fast immer eine echte Alternative.
@@ -1656,35 +1715,87 @@
       // einer Abweichung gern hinter dem Auto ("hinten herum"), ohne Ansage
       // zum Wenden - und nach 40 s heisst es wieder "neu berechnet".
       var richtung = (fahrmodus && kurs !== null && tempoKmh > 10) ? '&heading=' + Math.round(kurs) : '';
-      function hole(k) {
-        return hol(BROUTER + '?lonlats=' + ll + '&profile=' + (k.profil || prof) +
-                   '&format=geojson&timode=2' + richtung + k.zusatz + wege +
-                   (k.nogos != null ? k.nogos : nogos), 20000)
+      function hole(k, wo, ms) {
+        var eig = wo === 'eigen';
+        return (eig ? Promise.resolve(EIGEN_PROFIL) : profilFremd()).then(function (p) {
+          // Upload gescheitert = Ersatzprofil. Varianten damit passen nicht zum
+          // Hauptweg vom eigenen Rechner (andere Wege-Regeln) - dann lieber keine.
+          if (!eig && eigen && p === ERSATZPROFIL && !k.profil) return null;
+          return hol((eig ? BROUTER_EIGEN : BROUTER) + '?lonlats=' + ll +
+                     '&profile=' + (k.profil || p) + '&format=geojson&timode=2' +
+                     richtung + k.zusatz + wege + (k.nogos != null ? k.nogos : nogos), ms);
+        })
           .then(function (r) {
-            if (!r.ok) {
-              // 403 ist BRouters eigene Drosselung ("Please, retry later!").
-              // Sie haengt an der IP und loest sich von selbst wieder.
-              if (r.status === 403) {
-                brouterGrund = 'BRouter drosselt gerade';
-                brouterPauseBis = Date.now() + BROUTER_PAUSE;
-              } else brouterGrund = 'BRouter antwortet nicht';
+            if (!r) return null;
+            if (r.ok) return r.json();
+            if (eig) {
+              // 5xx = Dienst steht (Caddy meldet 502). 4xx = diese eine Strecke
+              // geht nicht (keine Karte dafuer) - dafuer keine Pause.
+              if (r.status >= 500 || r.status === 403) eigenPauseBis = Date.now() + EIGEN_PAUSE;
               return null;
             }
-            return r.json();
+            // 403 ist BRouters eigene Drosselung ("Please, retry later!").
+            // Sie haengt an der IP und loest sich von selbst wieder.
+            if (r.status === 403) {
+              brouterGrund = 'BRouter drosselt gerade';
+              brouterPauseBis = Date.now() + BROUTER_PAUSE;
+              return null;
+            }
+            brouterGrund = 'BRouter antwortet nicht';
+            // 500 ohne Text = das hochgeladene Profil ist weggeraeumt.
+            if (r.status === 500) { fremdProfilWeg = true; return null; }
+            // 400 "operation killed by thread-priority-watchdog" = ueberlastet:
+            // kurz aussetzen. Andere 400er betreffen nur diese eine Strecke.
+            return r.text().then(function (txt) {
+              if (/watchdog|busy|overload/i.test(txt)) brouterPauseBis = Date.now() + KURZPAUSE;
+              return null;
+            }, function () { return null; });
           })
           .then(function (g) { return g ? { geo: g, marke: k.marke, durch: k.durch } : null; })
-          .catch(function () { return null; });
+          .catch(function () {
+            // Zeit abgelaufen oder kein Netz. Nur beim Hauptweg aussetzen -
+            // eine verspaetete Variante ist kein Grund, den Rechner zu meiden.
+            if (k === kandidaten[0]) {
+              if (eig) eigenPauseBis = Date.now() + KURZPAUSE;
+              else { brouterGrund = 'BRouter antwortet nicht'; brouterPauseBis = Date.now() + KURZPAUSE; }
+            }
+            return null;
+          });
       }
 
-      // Erst NUR den Hauptweg holen. Antwortet BRouter nicht, sind wir nach
+      // Erst NUR den Hauptweg holen. Antwortet der Rechner nicht, sind wir nach
       // einer Anfrage draussen statt nach sechs - genau die sechs Fehlschlaege
       // bei jeder Berechnung haben die Drosselung am Leben gehalten.
       // Die Alternativen kommen erst nach, wenn der Hauptweg da ist.
-      var anfragen = hole(kandidaten[0]).then(function (haupt) {
+      var nah = km <= EIGEN_NAH;
+      var anfragen = hole(kandidaten[0], eigen ? 'eigen' : 'fremd',
+                          eigen ? (nah ? 12000 : 22000) : 20000).then(function (haupt) {
         if (!haupt) return [null];
         if (kandidaten.length === 1) return [haupt];
-        return Promise.all(kandidaten.slice(1).map(hole))
-          .then(function (rest) { return [haupt].concat(rest); });
+        var rest = kandidaten.slice(1);
+        if (!eigen) {
+          return Promise.all(rest.map(function (k) { return hole(k, 'fremd', 20000); }))
+            .then(function (r) { return [haupt].concat(r); });
+        }
+        // Eigener Rechner, zwei Kerne: dort der Vergleichsweg und EINE Variante
+        // (die gewuenschten Schleichwege zuerst), der Rest bei brouter.de mit
+        // knapper Frist. Faellt brouter.de aus, dort zusaetzlich "ohne
+        // Autobahn" - das ist fast immer die echte Alternative.
+        var wahl = rest.filter(function (k) { return !k.durch; });
+        var dort = (schleichErzwingen ?
+                    wahl.filter(function (k) { return k.marke === 'Schleichweg'; }) : wahl).slice(0, 1);
+        if (!dort.length) dort = wahl.slice(0, 1);
+        if (!fremdFrei) {
+          dort = dort.concat(wahl.filter(function (k) {
+            return k.zusatz.indexOf('avoid_motorways') >= 0;
+          }));
+        }
+        return Promise.all(rest.map(function (k) {
+          if (k.durch) return hole(k, 'eigen', nah ? 15000 : 22000);
+          if (!nah && !radfahrt) return null;          // nur Rueckhalt fuer weite Strecken
+          if (radfahrt || dort.indexOf(k) >= 0) return hole(k, 'eigen', 15000);
+          return fremdFrei ? hole(k, 'fremd', 10000) : null;
+        })).then(function (r) { return [haupt].concat(r); });
       });
 
       // Zurueckgeben, nicht nur anstossen: sonst ist die aeussere Kette schon
@@ -1693,18 +1804,19 @@
       return anfragen.then(function (ergebnisse) {
         if (lauf !== laeuft) return;               // eine neuere Anfrage läuft
         if (!ergebnisse.some(Boolean)) {
-          // Profil bei BRouter weggeraeumt? Einmal neu hochladen, dann nochmal.
-          // Nur einmal - wenn BRouter selbst nicht antwortet (Wartung,
-          // Drosselung), wuerde das sonst endlos kreisen.
-          if (!radfahrt && prof !== ERSATZPROFIL && !profilNeuVersucht) {
+          // Profil bei brouter.de weggeraeumt? Einmal neu hochladen, dann
+          // nochmal - nur einmal, und nur wenn es wirklich daran lag (bis v53
+          // auch nach jeder Zeitueberschreitung: 20 s Warten fuer nichts).
+          if (!eigen && fremdProfilWeg && !radfahrt && prof !== ERSATZPROFIL && !profilNeuVersucht) {
             profilNeuVersucht = true;
             merken('profilid', '');
-            return profilBesorgen(true).then(function () { route(); });
+            return profilBesorgen(true).then(nochmal);
           }
-          // Notlauf: der offene OSRM-Dienst der FOSSGIS rechnet die Route.
-          // Keine Sperrzonen, kein Schleichweg - aber Karte, Fuehrung und
-          // Ansagen bleiben am Leben, statt dass gar nichts mehr geht.
-          return osrmRoute(punkte, lauf);
+          // Naechster Rechner. Ist keiner mehr uebrig, rechnet in route() der
+          // Notlauf: der offene OSRM-Dienst der FOSSGIS. Keine Sperrzonen, kein
+          // Schleichweg - aber Karte, Fuehrung und Ansagen bleiben am Leben.
+          ohne[eigen ? 'eigen' : 'fremd'] = true;
+          return nochmal();
         }
         profilNeuVersucht = false;
 

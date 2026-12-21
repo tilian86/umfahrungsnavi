@@ -75,6 +75,33 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v54 (21.12.2026)** — Eigener Routenrechner. Anlass: „funktioniert nicht mit der
+Verkehrslage". Die Staudaten (TomTom, Autobahn, Landesmeldungen) liefen; überlastet war
+das öffentliche brouter.de (7–14 s je Anfrage oder Abbruch „killed by
+thread-priority-watchdog"). Die App wartete, fiel in den Notlauf – und der kann keine
+Staus umfahren.
+- BRouter 1.7.11 läuft jetzt auf dem Funk-Server (`staufunk-brouter`, 127.0.0.1:17777,
+  Caddy `staufunk.46-225-133-113.sslip.io`, nur für die Herkunft dieser Seite). Karten:
+  zehn Kacheln Mitteleuropa, sonntags 04:10 aufgefrischt. Alles dazu liegt in `server/`.
+- Der Server hat nur zwei Kerne (Hauptweg 30 km 2,6 s, 140 km 5,3 s, 170 km 14 s; vier
+  Rechnungen zugleich schon bei 30 km 10–20 s). Deshalb Arbeitsteilung in `route()`:
+  bis 120 km Luftlinie rechnet er Hauptweg, Vergleichsweg durch den Stau und eine
+  Variante, brouter.de steuert die übrigen Varianten bei (10 s Frist). Bis 250 km zuerst
+  brouter.de, der eigene als Rückhalt; darüber nur brouter.de. Ganz zuletzt der Notlauf.
+- Pausen statt Dauerwarten: eigener Dienst meldet Fehler → 5 min brouter.de;
+  Zeitüberschreitung oder „watchdog" → 60 s Pause (bisher kostete jede Neuberechnung
+  wieder 20 s). Das Profil wird nur noch neu hochgeladen, wenn brouter.de es wirklich
+  nicht mehr kennt (HTTP 500).
+- Profil ändern: `EIGEN_PROFIL` und `PROFIL_VERSION` in `app.js` hochzählen, dann
+  `server/aufspielen.sh profil`, erst danach ausrollen.
+- Blitzer: Die alte blitzer.de-Adresse (atudo) antwortet nicht mehr, die neue Karte dort
+  liegt hinter einer Zugangsprüfung. Der Ausfall wird sechs Stunden gemerkt und es geht
+  sofort zu OpenStreetMap (nur feste Blitzer) – vorher hing jede Abfrage 10 s je Kachel,
+  und ohne Ziel gab es gar keine Warnung. Mobile Blitzer fehlen, bis es eine neue offene
+  Quelle gibt.
+- `index.html` lud `verkehr.js`, `pruefstand.js` und MapLibre seit v53 mit `?v=52`,
+  der Service Worker merkte sie unter `?v=53` – jetzt wieder alles gleich.
+
 **v50 (11.10.2026)** — Apple Watch: Staufunk meldet der Funkzentrale beim Fahren,
 was die Uhr zeigen und vibrieren soll (`funkNativ.uhr`, nur in der Funkzentrale und der
 Werkstatt-App; im Browser und als Home-Symbol ändert sich nichts).
@@ -160,5 +187,6 @@ Bei jeder neuen Fassung `STAND`, alle `?v=` und `VERSION` in sw.js gemeinsam hoc
 | `pruefstand.js` | GPS-Attrappe, nur bei `?pruefstand` aktiv |
 | `pruefung.html` | automatische Testfahrten auf dem Prüfstand |
 | `profil/umfahrung.brf` | eigenes BRouter-Auto-Profil |
+| `server/` | eigener Routenrechner auf dem Funk-Server: Dienst, Caddy-Seite, Karten-Skript, `aufspielen.sh` |
 | `sw.js` | Service Worker — **Version bei jeder Änderung hochzählen** |
 | `STRATEGIE.md` | Warum es so gebaut ist, mit Messprotokoll |

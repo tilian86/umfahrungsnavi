@@ -1,0 +1,2 @@
+# Staufunk: Kartendaten des eigenen Routenrechners wöchentlich auffrischen
+10 4 * * 0 root /opt/brouter/karten-laden.sh >> /var/log/staufunk-karten.log 2>&1

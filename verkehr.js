@@ -139,7 +139,24 @@
   // abgefragt kommen 223 heraus. Auf langen Strecken fiel also der Grossteil
   // der Warnungen aus. Der Parameter `zoom` hilft nicht (geprueft).
   // Deshalb: den Routenkorridor in Kacheln zerlegen und die parallel abfragen.
+  //
+  // STAND 21.12.2026: Die Adresse antwortet nicht mehr (Verbindung laeuft ins
+  // Leere, von Mac und Server aus). blitzer.de hat seine Karte neu gebaut; die
+  // neue Schnittstelle liegt hinter einer Zugangspruefung und ist fuer uns
+  // tabu. Solange das so ist, kommen nur die FESTEN Blitzer aus OpenStreetMap.
+  // Damit das nicht bei jeder Abfrage 10 s je Kachel kostet, merkt sich
+  // `atudoAus` den Ausfall sechs Stunden lang (auch ueber einen Neustart der
+  // App hinweg) - in der Zeit geht es sofort zu OpenStreetMap. Kommt atudo
+  // zurueck, laeuft danach alles wieder wie frueher.
   var ATUDO = 'https://cdn2.atudo.net/api/4.0/pois.php';
+  var ATUDO_RUHE = 6 * 3600 * 1000;
+  var atudoAusBis = 0;
+  try { atudoAusBis = parseInt(localStorage.getItem('sf_atudo_aus'), 10) || 0; } catch (e) {}
+  function atudoAus() { return Date.now() < atudoAusBis; }
+  function atudoAusMerken() {
+    atudoAusBis = Date.now() + ATUDO_RUHE;
+    try { localStorage.setItem('sf_atudo_aus', String(atudoAusBis)); } catch (e) {}
+  }
   var ATUDO_TYPEN = '1,20,21,22,23,24,25,26,27,28,29,' +
                     '101,102,103,104,105,106,107,108,109,110,' +
                     '111,112,113,114,115,116,117,118,119';
@@ -225,19 +242,25 @@
   // Gedeckelt auf MAX_ANFRAGEN: atudo sperrt bei zu vielen Abrufen fuer
   // einige Minuten aus (beim Vermessen der Typen selbst ausgeloest).
   function atudoBoxen(boxen, budget) {
+    if (atudoAus()) return Promise.reject(new Error('atudo aus'));
     if (budget == null) budget = MAX_ANFRAGEN;
     boxen = boxen.slice(0, Math.max(1, budget));
     var fehler = 0;
     return Promise.all(boxen.map(function (b) {
       var box = (b[0] - KACHELRAND).toFixed(4) + ',' + (b[1] - KACHELRAND).toFixed(4) + ',' +
                 (b[2] + KACHELRAND).toFixed(4) + ',' + (b[3] + KACHELRAND).toFixed(4);
-      return abruf(ATUDO + '?type=' + ATUDO_TYPEN + '&box=' + box, 10000, 'json')
+      return abruf(ATUDO + '?type=' + ATUDO_TYPEN + '&box=' + box, 6000, 'json')
         .then(function (d) { return { box: b, pois: d.pois || [] }; },
               // Eine einzelne Kachel darf fehlen - lieber die anderen melden
               // als gar nichts. Nur wenn ALLE scheitern, geht es zu OSM.
               function () { fehler++; return { box: b, pois: [] }; });
     })).then(function (antworten) {
-      if (fehler === boxen.length) throw new Error('atudo aus');
+      if (fehler === boxen.length) {
+        // Nur wenn wirklich mehrere Kacheln gefragt waren oder das Netz da ist:
+        // ein Funkloch soll den Dienst nicht fuer Stunden abschreiben.
+        if (navigator.onLine !== false) atudoAusMerken();
+        throw new Error('atudo aus');
+      }
       var liste = [], eng = [];
       antworten.forEach(function (a) {
         var cluster = false;
@@ -290,6 +313,17 @@
       var raus = liste.filter(function (b) { return abstand(ort, b.ort) < r * 1000; });
       umSpeicher = { kennung: kennung, treffer: raus, zeit: Date.now() };
       return raus;
+    }).catch(function () {
+      // atudo aus: wenigstens die festen Blitzer aus OpenStreetMap (seit v54 -
+      // vorher gab es ohne Ziel dann gar keine Warnung).
+      var q = '[out:json][timeout:25];node["highway"="speed_camera"](around:' +
+              Math.round(r * 1000) + ',' + ort[0].toFixed(5) + ',' + ort[1].toFixed(5) +
+              ');out body;';
+      return versuche(OVERPASS, q).then(function (d) {
+        var raus = blitzerAusOSM(d);
+        umSpeicher = { kennung: kennung, treffer: raus, zeit: Date.now() };
+        return raus;
+      });
     }).catch(function (e) {
       // Nichts bekommen: nur die Treffer DIESER Gegend weiterreichen. Sonst
       // haengen die Blitzer der letzten Stadt an der neuen Position - und
@@ -297,6 +331,20 @@
       if (umSpeicher.kennung === kennung) return umSpeicher.treffer;
       throw e;
     });
+  }
+
+  function blitzerAusOSM(d) {
+    return (d.elements || []).map(function (x) {
+      var t = x.tags || {};
+      return {
+        ort: [x.lat, x.lon],
+        tempo: parseInt(t.maxspeed, 10) || null,
+        // "direction" ist mal ein Winkel, mal zwei durch ; getrennt
+        richtung: (t.direction || '').split(';')
+                    .map(function (n) { return parseFloat(n); })
+                    .filter(function (n) { return !isNaN(n); })
+      };
+    }).filter(function (b) { return b.ort[0] != null; });
   }
 
   // Mobile Blitzer ("Blitzer des Tages") kommen und gehen waehrend der Fahrt.
@@ -326,17 +374,7 @@
             stuetzen + ');out body;';
 
     return versuche(OVERPASS, q).then(function (d) {
-      var treffer = (d.elements || []).map(function (x) {
-        var t = x.tags || {};
-        return {
-          ort: [x.lat, x.lon],
-          tempo: parseInt(t.maxspeed, 10) || null,
-          // "direction" ist mal ein Winkel, mal zwei durch ; getrennt
-          richtung: (t.direction || '').split(';')
-                      .map(function (n) { return parseFloat(n); })
-                      .filter(function (n) { return !isNaN(n); })
-        };
-      }).filter(function (b) { return b.ort[0] != null; });
+      var treffer = blitzerAusOSM(d);
       blitzSpeicher = { kennung: kennung, treffer: treffer, zeit: Date.now() };
       return treffer;
     }).catch(function () { return blitzSpeicher.treffer; });
