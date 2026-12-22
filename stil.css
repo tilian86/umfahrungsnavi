@@ -175,22 +175,28 @@ body.nacht #tafel { box-shadow: 0 -2px 16px rgba(0, 0, 0, .5); }
   max-height: 42vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
   border-radius: 14px; background: var(--mulde);
 }
-#vorschlaege div {
-  padding: 14px 14px; font-size: 16px;
+/* Zweizeilig: Zeichen, Name fett, darunter die Anschrift, rechts die Entfernung */
+#vorschlaege .zeile2 {
+  display: flex; align-items: center; gap: 12px;
+  min-height: 58px; padding: 9px 14px; font-size: 16px;
   border-bottom: 1px solid var(--linie);
+}
+#vorschlaege .zeile2:last-child { border-bottom: 0; }
+#vorschlaege .zeile2:active { background: var(--akzent-hell); }
+#vorschlaege .z-sym { flex: none; width: 26px; text-align: center; font-size: 20px; }
+#vorschlaege .z-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+#vorschlaege .z-titel, #vorschlaege .z-adr {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#vorschlaege div:last-child { border-bottom: 0; }
-#vorschlaege div:active { background: var(--akzent-hell); }
-/* Favoritenzeile: Name darf gekuerzt werden, das Kreuz bleibt sichtbar */
-#vorschlaege div.mit-weg { display: flex; align-items: center; gap: 6px; padding-right: 2px; }
-#vorschlaege div.mit-weg .txt {
-  flex: 1; min-width: 0; padding: 0; border: 0;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-#vorschlaege div.mit-weg .weg-wert { flex: 0 0 auto; padding: 0; border: 0; color: var(--leise); margin-left: .45em; }
-#vorschlaege .fav-weg { flex: none; padding: 4px 14px; border: 0; font-size: 16px; color: var(--leise); }
-#vorschlaege .fav-weg:active { color: var(--rot); background: none; }
+#vorschlaege .z-titel { font-weight: 650; color: var(--text); }
+#vorschlaege .z-adr { font-size: 13.5px; color: var(--leise); }
+#vorschlaege .weg-wert { flex: none; font-size: 14px; font-weight: 600; color: var(--leise); }
+#vorschlaege .zeile2.weiter .weg-wert::after { content: ' ›'; }
+#vorschlaege .fav-weg { flex: none; margin-right: -12px; padding: 8px 14px; font-size: 16px; color: var(--leise); }
+#vorschlaege .fav-weg:active { color: var(--rot); }
+/* Ist die Liste offen, braucht sie den Platz: Knopfspalte und Tempo weichen */
+body:has(#vorschlaege:not([hidden])) #seite,
+body:has(#vorschlaege:not([hidden])) #tempoecke { display: none; }
 
 #hausnr, #fav {
   background: var(--mulde); border-radius: 14px; padding: 12px;
@@ -262,6 +268,8 @@ body.route #k-stau { display: block; }
 /* Fahren (naviModusPruefen): nur noch Ankunft gross + Knoepfe */
 body.navi #suchzeile, body.navi #vorschlaege, body.navi #hausnr, body.navi #fav,
 body.navi #stoppliste, body.navi #varianten { display: none; }
+/* Gerade gewaehlt oder neu gerechnet: die Wege stehen kurz zur Wahl */
+body.navi.wahl #varianten:not([hidden]) { display: flex; }
 body.navi #status:has(.st-an) {
   display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 0;
   white-space: normal; color: var(--text);
@@ -274,6 +282,10 @@ body.navi #status .st-ziel, body.navi #status .st-warn {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 body.navi #status .st-warn { color: var(--orange); }
+/* Ziel mit Anschrift: darf zwei Zeilen brauchen, neben dem Stau-Knopf ist es eng */
+body.navi #status .st-ziel {
+  white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
 
 /* --------------------------------------------- Kartenknoepfe rechts am Rand */
 #seite {
@@ -346,6 +358,16 @@ body.navi #status .st-warn { color: var(--orange); }
 #sheet button.warn { background: var(--rot); color: #fff; }
 
 /* Die drei haeufigen Handgriffe als Kacheln ganz oben */
+/* Nur mit laufender Fahrt: neues Ziel suchen oder Fahrt beenden */
+#sheet .fahrtreihe { display: none; gap: 8px; margin-bottom: 8px; }
+body.route #sheet .fahrtreihe { display: flex; }
+#sheet .fahrtreihe button {
+  flex: 1; min-height: 54px; border-radius: var(--rund);
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 16px; font-weight: 650;
+}
+#sheet .fahrtreihe i { font-style: normal; font-size: 20px; }
+#sheet #s-ziel { background: var(--akzent); color: #fff; }
 #sheet .kacheln { display: flex; gap: 8px; }
 #sheet .kacheln button {
   flex: 1; min-width: 0; padding: 12px 6px; border-radius: var(--rund);

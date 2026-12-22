@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v59';
+  var STAND = 'v60';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -159,7 +159,7 @@
   var rechnerOhne = null;               // im selben Anlauf schon gescheiterte Rechner
   var BROUTER_PAUSE = 10 * 60 * 1000;
   var abseitsZaehler = 0, letzteNeu = 0, laeuft = 0;
-  var vorschlagTimer = null, letzteSuche = 0;
+  var vorschlagTimer = null, letzteSuche = 0, sucheGesprochen = null;
   var verkehrTimer = null, letzterVerkehr = 0, verkehrLaeuft = false;
   var schleichErzwingen = false;
   var alternativenGewuenscht = false;
@@ -358,12 +358,27 @@
   // mit "Übersicht" (Folgen aus), nach einer Neuberechnung mit Auswahl
   // (auswahlBis) oder mit einem Tipp auf die Ankunftszeile (NAVI_OFFEN lang).
   // Einmal losgefahren bleibt er an, auch an der Ampel.
-  var naviModus = false, naviOffenBis = 0, NAVI_OFFEN = 15000;
+  var naviModus = false, naviOffenBis = 0, NAVI_OFFEN = 15000, naviTimer = null;
+  var unterwegs = false;           // einmal ueber 12 km/h gewesen (fuer die Uhr)
+  // Seit v60 beginnt die Fahransicht sofort, wenn ein Ziel gewaehlt ist und
+  // die Karte folgt - nicht erst ab 12 km/h (Florian 22.12.2026: antippen,
+  // einloggen, losfahren). Die Wegkacheln stehen waehrend auswahlBis auch in
+  // der Fahransicht (body.wahl); das Zielfeld kommt ueber Menue > "Anderes
+  // Ziel", die Ankunftszeile oder die Übersicht zurueck.
   function naviModusPruefen() {
     var jetzt = Date.now();
-    naviModus = !!(fahrmodus && ziel && routePunkte.length && jetzt >= auswahlBis &&
-                   (naviModus || tempoKmh >= 12));
-    document.body.classList.toggle('navi', naviModus && jetzt >= naviOffenBis);
+    naviModus = !!(fahrmodus && ziel && routePunkte.length);
+    unterwegs = !!(ziel && routePunkte.length && (unterwegs || tempoKmh >= 12));
+    var wahl = varianten.length > 1 && jetzt < auswahlBis;
+    document.body.classList.toggle('navi', naviModus && jetzt >= naviOffenBis && !stoppmodus);
+    document.body.classList.toggle('wahl', wahl);
+    // Im Stand kommt kein GPS-Takt, der neu prueft: selbst wecken, wenn die
+    // Auswahlzeit oder das offene Zielfeld ablaeuft
+    clearTimeout(naviTimer);
+    var bis = [auswahlBis, naviOffenBis].filter(function (t) { return t > jetzt && isFinite(t); });
+    if (naviModus && bis.length) {
+      naviTimer = setTimeout(naviModusPruefen, Math.min.apply(null, bis) - jetzt + 60);
+    }
     routeKlasse();
   }
 
@@ -683,7 +698,7 @@
   }
 
   function routenZeichnen() {
-    setTimeout(routeKlasse, 0);
+    setTimeout(naviModusPruefen, 0);
     if (!karte.getSource('routen')) return;
     var fs = [];
     varianten.forEach(function (v, j) {
@@ -1574,11 +1589,13 @@
       .setLngLat(m(ziel)).addTo(karte);
     $('suche').value = (name || '').split(',')[0];
     $('suche-loeschen').hidden = false;
-    if (name && name !== 'Kartenpunkt') zielMerken(name.split(',')[0], lat, lon);
+    if (name && name !== 'Kartenpunkt') zielMerken(name, lat, lon);
     fahrtMerken();
     // Neues Ziel, neue Lage: Staus der alten Strecke nicht mitschleppen
     sperrenLeeren('autobahn'); sperrenLeeren('tomtom'); sperrenLeeren('tic');
-    fahrmodusAnwenden();
+    // Gewaehlt heisst losfahren: Karte folgt, Zielfeld macht Platz
+    naviOffenBis = 0;
+    folgenSetzen(true);
     route();
   }
 
@@ -1608,13 +1625,17 @@
   function zielMerken(n, lat, lon) {
     var liste = [];
     try { liste = JSON.parse(geholt('ziele', '[]')); } catch (e) {}
+    // Mit Anschrift merken ("Fressnapf, Hügelstraße 7, Tübingen") - sonst
+    // stehen zwei Fressnäpfe ununterscheidbar unter den letzten Zielen
     liste = [{ n: n, lat: lat, lon: lon }].concat(
-      liste.filter(function (z) { return z.n !== n; })).slice(0, 6);
+      liste.filter(function (z) {
+        return z.n !== n && abstand([z.lat, z.lon], [lat, lon]) > 60;
+      })).slice(0, 6);
     merken('ziele', JSON.stringify(liste));
   }
 
   function zielLoeschen() {
-    setTimeout(routeKlasse, 0);
+    setTimeout(naviModusPruefen, 0);
     ziel = null; zielName = ''; varianten = []; hinweise = [];
     routePunkte = []; routeRefs = []; blitzer = []; blitzBisS = 0;
     hindernisse = []; hindernisseZeichnen();
@@ -2457,7 +2478,8 @@
     teil('st-an', 'an ' + uhrzeit(restMin + stau));
     teil('st-rest', Math.round(restMin + stau) + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
       ' · ' + (rest / 1000).toFixed(1).replace('.', ',') + ' km');
-    teil('st-ziel', '→ ' + (zielName || 'Ziel').split(',')[0]);
+    var zt = nameTeile(zielName || 'Ziel');
+    teil('st-ziel', '→ ' + zt.titel + (zt.adresse ? ' · ' + zt.adresse : ''));
     // Ohne Verkehrsdaten ist "kein Stau" keine Aussage - dazusagen
     if (verkehrLuecke) teil('st-warn', '⚠ Verkehrsdaten fehlen');
   }
@@ -3231,7 +3253,7 @@
   function uhrAktiv() { return uhrDa && uhrAn; }
   // Nur unterwegs: sonst vibriert es am Schreibtisch, wenn das Ziel gerade gesetzt
   // ist und der Start nah an der ersten Abbiegung liegt.
-  function uhrFahrend() { return naviModus || tempoKmh >= 12; }
+  function uhrFahrend() { return unterwegs || tempoKmh >= 12; }
 
   // Jede neue Strecke bekommt eine neue Kennung; die Uhr holt sich dann die Linie neu
   function uhrNeueStrecke() {
@@ -3470,6 +3492,71 @@
   // "Globus" vor der Haustür UND "Hamburg".
   var PHOTON = 'https://photon.komoot.io/api/?lang=de&limit=';
 
+  // Kleines Zeichen vor dem Treffer: Laden, Tankstelle, Straße, Ort ...
+  function ortSymbol(art, wert) {
+    if (art === 'highway') return '🛣️';
+    if (art === 'place' || art === 'boundary') return '🏙️';
+    if (art === 'railway' || wert === 'bus_station') return '🚉';
+    if (art === 'shop') return wert === 'pet' ? '🐾' : '🛒';
+    if (wert === 'fuel' || wert === 'charging_station') return '⛽';
+    if (wert === 'parking') return '🅿️';
+    if (/^(restaurant|cafe|fast_food|pub|bar|biergarten)$/.test(wert)) return '🍴';
+    if (/^(hospital|clinic|doctors|pharmacy|dentist|veterinary)$/.test(wert)) return '➕';
+    if (art === 'tourism' || art === 'leisure') return '🌳';
+    return '📍';
+  }
+
+  // Eine Zeile der Liste: Zeichen, Name fett, darunter Anschrift, rechts die
+  // Entfernung. Der Name darf gekürzt werden, die Entfernung bleibt stehen -
+  // nach ihr wird ausgesucht.
+  function listenZeile(symbol, titel, adresse, weg) {
+    var d = document.createElement('div');
+    d.className = 'zeile2';
+    function stueck(klasse, text) {
+      var e = document.createElement('span');
+      e.className = klasse; e.textContent = text; return e;
+    }
+    d.appendChild(stueck('z-sym', symbol || '📍'));
+    var mitte = stueck('z-text', '');
+    mitte.appendChild(stueck('z-titel', titel));
+    if (adresse) mitte.appendChild(stueck('z-adr', adresse));
+    d.appendChild(mitte);
+    if (weg) d.appendChild(stueck('weg-wert', weg));
+    return d;
+  }
+  // "Fressnapf, Hügelstraße 7, Tübingen" -> Name und Anschrift getrennt
+  function nameTeile(n) {
+    var t = (n || '').split(',');
+    return { titel: t[0].trim(), adresse: t.slice(1).join(',').trim() };
+  }
+
+  // Gesprochenes aufräumen: "Navigiere zum Fressnapf in Reutlingen." soll
+  // dasselbe finden wie "Fressnapf Reutlingen".
+  function sprachSaeubern(t) {
+    t = (t || '').trim().replace(/[.!?…,;]+$/, '').trim();
+    t = t.replace(/^(bitte\s+)?(navigieren?|navigiert?|fahr(e|en)?|bring(e)?|führe?|leite|route|zeige?|suche?)\s+(mich\s+|uns\s+|mir\s+)?(bitte\s+)?(den\s+weg\s+)?/i, '');
+    t = t.replace(/^ich\s+(möchte|will|muss)\s+/i, '');
+    t = t.replace(/^(zum|zur|zu\s+dem|zu\s+der|zu|nach|ins|in\s+die|in\s+den|an\s+die|an\s+den|auf\s+die|auf\s+den)\s+/i, '');
+    t = t.replace(/\s+(fahren|navigieren|bitte)$/i, '');
+    return t.replace(/\s+in\s+(?=\S+$)/i, ' ').trim();
+  }
+  // "nach Hause", "zur Arbeit" oder der Name eines Favoriten: dann gleich los
+  function favAusSprache(roh) {
+    var s = (roh || '').toLowerCase().replace(/[.!?,]+$/, '').trim();
+    var kurz = sprachSaeubern(roh).toLowerCase();
+    var favs = favHolen(), fund = null;
+    favs.forEach(function (f) {
+      var n = f.n.toLowerCase();
+      if (!fund && (n === s || n === kurz)) fund = f;
+    });
+    if (fund) return fund;
+    var will = /(^|\s)(hause|heim|zuhause|daheim)$/.test(s) ? '\ud83c\udfe0'
+             : /(^|\s)(arbeit|büro|buero)$/.test(s) ? '\ud83d\udcbc' : '';
+    if (!will) return null;
+    favs.forEach(function (f) { if (!fund && favSymbol(f.n) === will) fund = f; });
+    return fund;
+  }
+
   function photonTreffer(d) {
     return (d.features || []).map(function (f) {
       var pr = f.properties || {}, c = f.geometry.coordinates;
@@ -3479,8 +3566,36 @@
       if (pr.street && pr.name && pr.street !== pr.name) teile.push(pr.street);
       if (pr.housenumber) teile[teile.length - 1] += ' ' + pr.housenumber;
       if (ort) teile.push(ort);
+      // Zweizeilig zeigen (v60): oben der Name, darunter die Anschrift. Einzeilig
+      // wurde "Fressnapf, Hügelstraße 7, Tübingen · 3 km" am Handy abgeschnitten
+      // und fünf Fressnäpfe sahen gleich aus.
+      var hausadr = pr.street ? pr.street + (pr.housenumber ? ' ' + pr.housenumber : '') : '';
+      var teilort = pr.district && pr.district !== ort && !/\(/.test(pr.district) ? pr.district : '';
+      var ortText = [pr.postcode, ort].filter(Boolean).join(' ') + (teilort ? '-' + teilort : '');
+      var titel, adresse;
+      if (pr.name && pr.osm_key !== 'highway') {
+        titel = pr.name;
+        // Mit Straße ohne Postleitzahl - sonst wird am Handy der Ort abgeschnitten
+        adresse = [hausadr !== pr.name ? hausadr : '',
+                   hausadr ? ort + (teilort ? '-' + teilort : '') : ortText].filter(Boolean).join(', ');
+        // Orte und Gegenden: Land dazu, sonst steht unter "Neustadt" nichts
+        if (!hausadr && pr.osm_key === 'place') {
+          adresse = [pr.name !== ort ? ortText : '', pr.state,
+                     pr.country && pr.country !== 'Deutschland' ? pr.country : '']
+                    .filter(Boolean).join(', ');
+        }
+      } else {
+        titel = (pr.name || pr.street || '') + (pr.housenumber ? ' ' + pr.housenumber : '');
+        adresse = ortText;
+      }
       return {
-        name: teile.filter(Boolean).join(', '),
+        // Bei einer Stadt nur der Name - sonst hiesse das Ziel "Reutlingen, Landkreis Reutlingen"
+        name: (pr.osm_key === 'place' && !pr.street) ? pr.name : teile.filter(Boolean).join(', '),
+        titel: titel, adresse: adresse, symbol: ortSymbol(pr.osm_key, pr.osm_value),
+        // Landkreis/Bundesland sind kein Fahrziel; eine Stadt mit genau dem
+        // gesuchten Namen gehoert nach oben (siehe mischen)
+        gebiet: pr.type === 'county' || pr.type === 'state' || pr.type === 'country' || pr.osm_key === 'boundary',
+        istOrt: pr.osm_key === 'place' && /^(city|town|village|hamlet|suburb)$/.test(pr.osm_value || ''),
         lat: c[1], lon: c[0], ort: ort, strassenname: strasse,
         // Eine Straße ohne Hausnummer: dann lohnt die Nachfrage nach der Nummer
         nurStrasse: pr.osm_key === 'highway' && !pr.housenumber
@@ -3600,9 +3715,8 @@
       var k = koordLesen(text);
       if (k) {
         liste.innerHTML = '';
-        var z = document.createElement('div');
-        z.textContent = '📍 ' + koordText(k) +
-                        (standort ? ' · ' + wegText(abstand(standort, [k.lat, k.lon])) : '');
+        var z = listenZeile('📍', koordText(k), '',
+                            standort ? wegText(abstand(standort, [k.lat, k.lon])) : '');
         z.onclick = function () { zielOderStopp(k.lat, k.lon, koordText(k)); };
         liste.appendChild(z);
         liste.hidden = false;
@@ -3615,84 +3729,151 @@
         var jetzt = Date.now();
         if (jetzt - letzteSuche < 350) return;
         letzteSuche = jetzt;
-
-        // ~70 km um den Standort. Bewusst als bbox, nicht als lat/lon-Wichtung.
-        var umkreis = '';
-        if (standort) {
-          umkreis = '&bbox=' + (standort[1] - 0.9).toFixed(3) + ',' +
-                               (standort[0] - 0.65).toFixed(3) + ',' +
-                               (standort[1] + 0.9).toFixed(3) + ',' +
-                               (standort[0] + 0.65).toFixed(3);
-        }
-        Promise.all([
-          umkreis ? photonFragen(text, umkreis, 20) : Promise.resolve([]),
-          photonFragen(text, '', 7)
-        ]).then(function (teile) {
-          var treffer = mischen(teile[0], teile[1]);
-          if (treffer.length) { zeigen(treffer); return; }
-          // Photon stumm oder nichts gefunden: Nominatim als Rückfall
-          return hol('https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=de,at,ch&q=' +
-                     encodeURIComponent(text), 8000)
-            .then(function (r) { return r.json(); })
-            .then(function (t) {
-              zeigen(t.map(function (o) {
-                return { name: o.display_name.split(',').slice(0, 3).join(','),
-                         lat: parseFloat(o.lat), lon: parseFloat(o.lon) };
-              }));
-            })
-            .catch(function () { if (nr === suchNr) liste.hidden = true; });
-        });
-
-        // Nahe Treffer zuerst (nach Entfernung), ferne danach in Photons
-        // eigener Reihenfolge. Doppelte fliegen über die Koordinate raus.
-        function mischen(nah, fern) {
-          nah.forEach(function (o) {
-            o.weg = standort ? abstand(standort, [o.lat, o.lon]) : 0;
-          });
-          nah.sort(function (a, b) { return a.weg - b.weg; });
-          var raus = [];
-          nah.concat(fern).forEach(function (o) {
-            if (o.weg == null && standort) o.weg = abstand(standort, [o.lat, o.lon]);
-            // Derselbe Ort kommt mehrfach zurück ("Globus Baumarkt",
-            // "Parkplatz Globus", "Rottenburg Globus-Baumarkt" liegen alle
-            // auf demselben Gelände). Alles unter 80 m gilt als ein Ziel.
-            var doppelt = raus.some(function (a) {
-              return abstand([a.lat, a.lon], [o.lat, o.lon]) < 80;
-            });
-            if (!doppelt) raus.push(o);
-          });
-          return raus.slice(0, 8);
-        }
-
-        function zeigen(treffer) {
-          if (nr !== suchNr) return;           // veraltete Antwort
-          liste.innerHTML = '';
-          if (!treffer.length) { liste.hidden = true; return; }
-          treffer.forEach(function (o) {
-            var z = document.createElement('div');
-            // Entfernung mit dazu: "Globus Baumarkt, Rottenburg · 1,6 km"
-            // macht sofort sichtbar, welcher der beiden gemeint ist.
-            var txt = o.name + (o.weg ? ' · ' + wegText(o.weg) : '');
-            z.textContent = o.nurStrasse ? txt + ' ›' : txt;
-            z.onclick = function () {
-              // Straße ohne Nummer: nach der Hausnummer fragen statt
-              // blind den Straßenanfang anzufahren
-              if (o.nurStrasse && !stoppmodus) { hausnrFragen(o); return; }
-              liste.hidden = true; feld.blur();
-              if (stoppmodus) {
-                stoppmodus = false; knopfStand();
-                stoppHinzufuegen(o.lat, o.lon, o.name.split(',')[0]);
-                feld.value = zielName.split(',')[0];
-              } else {
-                zielSetzen(o.lat, o.lon, o.name);
-              }
-            };
-            liste.appendChild(z);
-          });
-          liste.hidden = false;
-        }
+        suchen(text, nr, false);
       }, 600);
     });
+
+    // Gesprochenes Ziel: nicht auf die Tipp-Pause warten, Text aufräumen und
+    // sagen, was gerade passiert. "Nach Hause" fährt ohne Liste gleich los.
+    sucheGesprochen = function (roh) {
+      clearTimeout(vorschlagTimer);
+      var fav = favAusSprache(roh);
+      if (fav) {
+        ++suchNr;
+        info('Ziel: ' + fav.n);
+        zielOderStopp(fav.lat, fav.lon, fav.n);
+        return;
+      }
+      var text = sprachSaeubern(roh);
+      feld.value = text;
+      $('suche-loeschen').hidden = !text;
+      if (text.length < 3) { info('Nicht verstanden – bitte noch einmal'); return; }
+      var k = koordLesen(text);
+      if (k) { feld.dispatchEvent(new Event('input')); return; }
+      letzteSuche = Date.now();
+      info('Suche „' + text + '“ …');
+      suchen(text, ++suchNr, true);
+    };
+
+    function suchen(text, nr, gesprochen) {
+      // ~70 km um den Standort. Bewusst als bbox, nicht als lat/lon-Wichtung.
+      var umkreis = '';
+      if (standort) {
+        umkreis = '&bbox=' + (standort[1] - 0.9).toFixed(3) + ',' +
+                             (standort[0] - 0.65).toFixed(3) + ',' +
+                             (standort[1] + 0.9).toFixed(3) + ',' +
+                             (standort[0] + 0.65).toFixed(3);
+      }
+      function photonBeide(t) {
+        return Promise.all([
+          umkreis ? photonFragen(t, umkreis, 20) : Promise.resolve([]),
+          photonFragen(t, '', 7)
+        ]).then(function (teile) { return mischen(teile[0], teile[1]); });
+      }
+      photonBeide(text).then(function (treffer) {
+        // Die Spracherkennung trennt Namen gern ("Fress Napf", "Bau Haus").
+        // Darauf findet die Suche in der Nähe nichts - höchstens einen
+        // Zufallstreffer in Ungarn. Dann einmal zusammengeschrieben versuchen
+        // und die nahen Treffer davon nach vorn stellen.
+        var nahDabei = treffer.some(function (o) { return !standort || (o.weg && o.weg < 100000); });
+        var w = text.split(/\s+/);
+        if (nahDabei || nr !== suchNr || w.length < 2 || w.length > 3 || /\d/.test(text)) return treffer;
+        return photonBeide(w[0] + w[1].toLowerCase() + (w[2] ? ' ' + w[2] : '')).then(function (zus) {
+          return zus.concat(treffer).slice(0, 8);
+        });
+      }).then(function (treffer) {
+        if (treffer.length) { zeigen(treffer); return; }
+        // Photon stumm oder nichts gefunden: Nominatim als Rückfall
+        return hol('https://nominatim.openstreetmap.org/search?format=json&limit=6&addressdetails=1' +
+                   '&countrycodes=de,at,ch&q=' + encodeURIComponent(text), 8000)
+          .then(function (r) { return r.json(); })
+          .then(function (t) {
+            zeigen(t.map(function (o) {
+              var a = o.address || {};
+              var ort = a.city || a.town || a.village || a.municipality || '';
+              var str = a.road ? a.road + (a.house_number ? ' ' + a.house_number : '') : '';
+              var titel = o.name || str || o.display_name.split(',')[0];
+              var adr = [titel !== str ? str : '', [a.postcode, ort].filter(Boolean).join(' ')]
+                        .filter(Boolean).join(', ');
+              return { name: [titel, titel !== str ? str : '', ort].filter(Boolean).join(', '),
+                       titel: titel, adresse: adr, symbol: ortSymbol(o.class, o.type),
+                       lat: parseFloat(o.lat), lon: parseFloat(o.lon),
+                       weg: standort ? abstand(standort, [parseFloat(o.lat), parseFloat(o.lon)]) : 0 };
+            }));
+          })
+          .catch(function () { if (nr === suchNr) { liste.hidden = true; nichts(); } });
+      });
+
+      function nichts() {
+        info(navigator.onLine === false ? 'Kein Netz – Suche nicht möglich'
+                                        : 'Nichts gefunden für „' + text + '“');
+      }
+
+      // Nahe Treffer zuerst (nach Entfernung), ferne danach in Photons
+      // eigener Reihenfolge. Doppelte fliegen über die Koordinate raus.
+      function mischen(nah, fern) {
+        nah.forEach(function (o) {
+          o.weg = standort ? abstand(standort, [o.lat, o.lon]) : 0;
+        });
+        nah.sort(function (a, b) { return a.weg - b.weg; });
+        var raus = [];
+        nah.concat(fern).forEach(function (o) {
+          if (o.weg == null && standort) o.weg = abstand(standort, [o.lat, o.lon]);
+          // Derselbe Ort kommt mehrfach zurück ("Globus Baumarkt",
+          // "Parkplatz Globus", "Rottenburg Globus-Baumarkt" liegen alle
+          // auf demselben Gelände). Alles unter 80 m gilt als ein Ziel.
+          var doppelt = raus.some(function (a) {
+            return abstand([a.lat, a.lon], [o.lat, o.lon]) < 80;
+          });
+          if (!doppelt) raus.push(o);
+        });
+        // "Reutlingen" meint die Stadt - nicht den Mittelpunkt des Landkreises,
+        // der naeher liegt und deshalb bisher ganz oben stand.
+        var ohneGebiet = raus.filter(function (o) { return !o.gebiet; });
+        if (ohneGebiet.length) raus = ohneGebiet;
+        var q = text.toLowerCase(), stadt = -1;
+        raus.forEach(function (o, i) {
+          if (stadt < 0 && o.istOrt && (o.titel || '').toLowerCase() === q) stadt = i;
+        });
+        if (stadt > 0) raus.unshift(raus.splice(stadt, 1)[0]);
+        return raus.slice(0, 8);
+      }
+
+      function zeigen(treffer) {
+        if (nr !== suchNr) return;           // veraltete Antwort
+        liste.innerHTML = '';
+        if (!treffer.length) { liste.hidden = true; nichts(); return; }
+        // Liste steht: Zielfeld nicht unter den Fingern wegblenden
+        if (naviOffenBis !== Infinity) naviOffenBis = Math.max(naviOffenBis, Date.now() + 30000);
+        treffer.forEach(function (o) {
+          // Entfernung mit dazu: "Globus Baumarkt · 1,6 km" macht sofort
+          // sichtbar, welcher der beiden gemeint ist.
+          var z = listenZeile(o.symbol, o.titel || o.name, o.adresse || '',
+                              o.weg ? wegText(o.weg) : '');
+          if (o.nurStrasse) z.classList.add('weiter');
+          z.onclick = function () {
+            // Straße ohne Nummer: nach der Hausnummer fragen statt
+            // blind den Straßenanfang anzufahren
+            if (o.nurStrasse && !stoppmodus) { hausnrFragen(o); return; }
+            liste.hidden = true; feld.blur();
+            if (stoppmodus) {
+              stoppmodus = false; knopfStand();
+              stoppHinzufuegen(o.lat, o.lon, o.name.split(',')[0]);
+              feld.value = zielName.split(',')[0];
+              naviModusPruefen();
+            } else {
+              zielSetzen(o.lat, o.lon, o.name);
+            }
+          };
+          liste.appendChild(z);
+        });
+        liste.hidden = false;
+        if (gesprochen) {
+          info(treffer.length === 1 ? 'Ein Treffer – antippen zum Losfahren'
+                                    : treffer.length + ' Treffer – antippen zum Losfahren');
+        }
+      }
+    }
 
     // Leeres Feld antippen zeigt erst die Favoriten, dann die letzten Ziele -
     // die meisten Fahrten gehen immer wieder an dieselben Orte.
@@ -3704,7 +3885,7 @@
       liste.innerHTML = '';
 
       favs.forEach(function (f) {
-        zeile(favSymbol(f.n) + ' ' + f.n, [f.lat, f.lon],
+        zeile(favSymbol(f.n), f.n, [f.lat, f.lon],
               function () { zielOderStopp(f.lat, f.lon, f.n); }, f);
       });
       // Was schon Favorit ist, nicht noch einmal als "letztes Ziel"
@@ -3713,38 +3894,27 @@
           return abstand([f.lat, f.lon], [z.lat, z.lon]) < 120;
         });
       }).forEach(function (z) {
-        zeile('↺ ' + z.n, [z.lat, z.lon],
+        zeile('↺', z.n, [z.lat, z.lon],
               function () { zielOderStopp(z.lat, z.lon, z.n); }, null);
       });
       // Neuen Favoriten anlegen: aus dem laufenden Ziel oder vom Standort aus -
       // vor der eigenen Haustuer ist das bequemer als die Adresse zu tippen.
       if (ziel) {
-        zeile('⭐ Ziel als Favorit speichern', null, function () {
+        zeile('⭐', 'Ziel als Favorit speichern', null, function () {
           favFragen(ziel[0], ziel[1], (zielName || '').split(',')[0],
                     zielName || 'Ziel');
         }, null);
       } else if (standort) {
-        zeile('⭐ Hier als Favorit speichern', null, function () {
+        zeile('⭐', 'Hier als Favorit speichern', null, function () {
           favFragen(standort[0], standort[1], '', 'aktueller Standort');
         }, null);
       }
       liste.hidden = !liste.children.length;
 
-      function zeile(text, ort, tun, fav) {
-        var d = document.createElement('div');
-        var t = document.createElement('span');
-        t.className = 'txt';
-        t.textContent = text;
-        d.className = 'mit-weg';
-        d.appendChild(t);
-        // Entfernung in eigenem Feld: bei langen Namen wird der Name
-        // gekuerzt, die Entfernung bleibt stehen - nach ihr wird ausgesucht
-        if (ort && standort) {
-          var w = document.createElement('span');
-          w.className = 'weg-wert';
-          w.textContent = '· ' + wegText(abstand(standort, ort));
-          d.appendChild(w);
-        }
+      function zeile(symbol, name, ort, tun, fav) {
+        var t = fav ? { titel: name, adresse: '' } : nameTeile(name);
+        var d = listenZeile(symbol, t.titel, t.adresse,
+                            ort && standort ? wegText(abstand(standort, ort)) : '');
         d.onclick = tun;
         if (fav) {
           var x = document.createElement('span');
@@ -3920,6 +4090,7 @@
         if (laeuft) { nativDiktat.stop().catch(function () {}); return; }
         schweigen();
         laeuft = true;
+        naviOffenBis = Math.max(naviOffenBis, Date.now() + 60000);
         k.classList.add('hoert');
         feld.placeholder = 'Sprich das Ziel …';
         nativDiktat.start({
@@ -3928,7 +4099,7 @@
             $('suche-loeschen').hidden = !t;
             if (!fertig) return;
             nativFertig();
-            if (t) feld.dispatchEvent(new Event('input'));
+            if (t) sucheGesprochen(t);
           },
           fehler: function (grund, code) {
             nativFertig();
@@ -3966,6 +4137,7 @@
       erk.maxAlternatives = 1;
       erk.onstart = function () {
         laeuft = true;
+        naviOffenBis = Math.max(naviOffenBis, Date.now() + 60000);
         clearTimeout(wache);
         k.classList.add('hoert');
         feld.placeholder = 'Sprich das Ziel …';
@@ -3976,9 +4148,7 @@
         feld.value = t;
         $('suche-loeschen').hidden = !t;
         // Erst beim fertigen Satz suchen, nicht bei jedem Zwischenstand
-        if (e.results[e.results.length - 1].isFinal) {
-          feld.dispatchEvent(new Event('input'));
-        }
+        if (e.results[e.results.length - 1].isFinal) sucheGesprochen(t);
       };
       erk.onerror = function (e) {
         clearTimeout(wache);
@@ -4060,8 +4230,28 @@
     $('k-stopp').onclick = function () {
       sheetZeigen(false);
       stoppmodus = !stoppmodus; staumodus = false; knopfStand();
-      info(stoppmodus ? 'Zwischenziel: auf die Karte tippen oder oben eintippen' : 'Abgebrochen');
+      info(stoppmodus ? 'Zwischenziel: auf die Karte tippen oder eintippen' : 'Abgebrochen');
       if (stoppmodus) $('suche').value = '';
+      else if (ziel) $('suche').value = zielName.split(',')[0];
+      naviModusPruefen();
+    };
+
+    // Anderes Ziel: Zielfeld zurueckholen, Favoriten und letzte Ziele zeigen.
+    // Die laufende Fahrt bleibt, bis wirklich etwas Neues gewaehlt ist.
+    $('s-ziel').onclick = function () {
+      sheetZeigen(false);
+      stoppmodus = false; staumodus = false; knopfStand();
+      naviOffenBis = Infinity;
+      naviModusPruefen();
+      var f = $('suche');
+      f.value = ''; $('suche-loeschen').hidden = true;
+      f.focus();
+      // Kommt der Fokus nicht an (Fenster im Hintergrund), die Liste trotzdem zeigen
+      if ($('vorschlaege').hidden) f.dispatchEvent(new Event('focus'));
+    };
+    $('s-ende').onclick = function () {
+      sheetZeigen(false);
+      zielLoeschen();
     };
 
     $('stoerfahne').onclick = stoerungZeigen;
@@ -4096,7 +4286,16 @@
       naviModusPruefen();
     };
     $('suche').addEventListener('focus', function () { if (naviModus) { naviOffenBis = Infinity; naviModusPruefen(); } });
-    $('suche').addEventListener('blur', function () { if (naviOffenBis === Infinity) naviOffenBis = Date.now() + NAVI_OFFEN; });
+    $('suche').addEventListener('blur', function () {
+      if (naviOffenBis === Infinity) { naviOffenBis = Date.now() + NAVI_OFFEN; naviModusPruefen(); }
+      // Nichts Neues gewaehlt: das laufende Ziel steht wieder im Feld
+      setTimeout(function () {
+        var f = $('suche');
+        if (ziel && !stoppmodus && !f.value.trim() && document.activeElement !== f) {
+          f.value = zielName.split(',')[0]; $('suche-loeschen').hidden = false;
+        }
+      }, 400);
+    });
 
     $('k-uebersicht').onclick = function () {
       if (routePunkte.length) {
@@ -4396,6 +4595,9 @@
       varianten: function () { return varianten; },
       verkehrPruefen: verkehrPruefen,
       zielSetzen: zielSetzen,
+      // Gesprochenes Ziel wie vom Mikrofon (Text aufraeumen, suchen)
+      sprechen: function (t) { return sucheGesprochen(t); },
+      sprachSaeubern: sprachSaeubern,
       // Ohne Quelle eine Handsperre wie der "Stau!"-Knopf. Mit 'tomtom' o.ae.
       // eine GEMELDETE Stoerung - nur dann rechnet die App den Vergleichsweg
       // durch den Stau mit, und nur dann gibt es gesparte Minuten zu pruefen.

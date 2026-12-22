@@ -75,6 +75,27 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v60 (22.12.2026)** — Ziel wählen wie bei einem richtigen Navi:
+- **Treffer immer mit Anschrift:** jede Zeile zeigt Symbol, Name, darunter Straße
+  und Ort, rechts die Entfernung. Auch die letzten Ziele und die Zielzeile unten
+  („→ Fressnapf · Hügelstraße 7, Tübingen“) führen die Anschrift.
+- **Antippen = losfahren:** ein Treffer, Favorit oder letztes Ziel startet sofort
+  die Fahransicht (Karte folgt, Abbiegetafel, Ankunft groß). Gibt es mehrere Wege,
+  stehen die Wegkacheln noch kurz darüber und lassen sich antippen.
+- **Menü → „Anderes Ziel“ / „Fahrt beenden“:** das Zielfeld kommt mit Favoriten
+  und letzten Zielen zurück; die laufende Fahrt bleibt, bis etwas Neues gewählt ist.
+- **Spracheingabe:** der gesprochene Satz wird aufgeräumt („Navigiere zum
+  Fressnapf in Reutlingen.“ → „Fressnapf Reutlingen“) und sofort gesucht. Getrennt
+  Erkanntes („Fress Napf“) wird zusammengeschrieben nachgesucht, sobald in der
+  Nähe nichts liegt. „Nach Hause“, „zur Arbeit“ oder ein Favoritenname startet
+  ohne Liste. Klare Meldungen: „3 Treffer – antippen zum Losfahren“, „Nichts
+  gefunden für …“.
+- **Stadt vor Landkreis:** „Reutlingen“ meint die Stadt; Verwaltungsgrenzen
+  (Landkreis-Mittelpunkt) stehen nicht mehr in der Liste.
+- Technik: `naviModus` = Route + Karte folgt (nicht mehr erst ab 12 km/h); für die
+  Uhr gilt weiter `unterwegs` (einmal ≥ 12 km/h). `body.wahl` zeigt die Wegkacheln
+  in der Fahransicht. Prüfstand: `_navi.sprechen('…')`, `_navi.sprachSaeubern`.
+
 **v59 (21.12.2026)** — Oberfläche neu gestaltet und weite Strecken gründlich:
 - **Gestaltung** (`stil.css` neu, `index.html` neu aufgebaut): Abbiegetafel als
   blaue Karte mit gezeichnetem Pfeil (CSS-Maske, Klassen `pfeil`/`kreis` auf
