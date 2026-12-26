@@ -75,6 +75,15 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v61 (27.12.2026)** — Falsch gespeicherte Ziele, Stau zurücknehmen, Nacht von selbst:
+- Ein gespeichertes Ziel mit Anschrift wird einmal gegen die Adresssuche gehalten. Liegt der
+  Punkt woanders (passierte über „Hier als Favorit speichern“ mit eingetippter Adresse), fährt
+  Staufunk zur Adresse und berichtigt den Favoriten. Kennt die Suche die Straße nicht, bleibt alles, wie es ist.
+- „Stau“ ist ein Umschalter: zweiter Druck („Kein Stau“) führt zurück auf die normale Strecke.
+  Umfahrungen mit mehr als 12 Minuten Umweg werden nicht genommen; der Stau verfällt nach 20 Minuten.
+- Nachtansicht „automatisch“ nach Sonnenstand (weiter fest an oder aus stellbar).
+- Untere Leiste flacher: Ankunft, Minuten und Kilometer in einer Zeile, darunter das Ziel.
+
 **v60 (22.12.2026)** — Ziel wählen wie bei einem richtigen Navi:
 - **Treffer immer mit Anschrift:** jede Zeile zeigt Symbol, Name, darunter Straße
   und Ort, rechts die Entfernung. Auch die letzten Ziele und die Zielzeile unten

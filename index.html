@@ -10,12 +10,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Staufunk">
-  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=60">
+  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=61">
   <link rel="icon" type="image/png" href="icons/Icon-192.png">
   <link rel="manifest" href="manifest.json">
   <title>Staufunk</title>
-  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=60">
-  <link rel="stylesheet" href="stil.css?v=60">
+  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=61">
+  <link rel="stylesheet" href="stil.css?v=61">
 </head>
 <body>
 
@@ -95,7 +95,7 @@
     <div id="fuss">
       <div id="status">Suche Standort …</div>
       <div id="knoepfe">
-        <button id="k-stau" class="warn">Stau umfahren</button>
+        <button id="k-stau">Stau<span class="lang"> umfahren</span></button>
         <button id="k-mehr" title="Einstellungen" aria-label="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
       </div>
     </div>
@@ -140,7 +140,7 @@
     <div class="gruppe">
       <div class="reihe"><span>Stau automatisch umfahren</span><button id="s-verkehr" class="an">an</button></div>
       <div class="reihe"><span>Verkehrslage auf der Karte</span><button id="s-verkehrkarte" class="an">an</button></div>
-      <div class="reihe"><span>Nachtansicht</span><button id="s-nacht">aus</button></div>
+      <div class="reihe"><span>Nachtansicht</span><button id="s-nacht" class="wahl">automatisch</button></div>
     </div>
 
     <h3>Strecke</h3>
@@ -196,11 +196,11 @@
     <p id="s-stand"></p>
   </div>
 
-  <script src="vendor/maplibre/maplibre-gl.js?v=60"></script>
-  <script src="verkehr.js?v=60"></script>
+  <script src="vendor/maplibre/maplibre-gl.js?v=61"></script>
+  <script src="verkehr.js?v=61"></script>
   <!-- tut nichts, ausser die Adresse enthaelt ?pruefstand -->
-  <script src="pruefstand.js?v=60"></script>
-  <script src="app.js?v=60"></script>
+  <script src="pruefstand.js?v=61"></script>
+  <script src="app.js?v=61"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {

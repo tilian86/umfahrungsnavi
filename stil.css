@@ -136,7 +136,8 @@ button:active { filter: brightness(.93); }
 /* ------------------------------------------------------------ Untere Tafel */
 #unten { position: absolute; z-index: 500; left: 0; right: 0; bottom: 0; }
 #tafel {
-  padding: 12px 12px calc(env(safe-area-inset-bottom) + 10px);
+  /* max statt Summe: der Home-Strich braucht Platz, aber nicht noch 10 px dazu */
+  padding: 12px 12px max(10px, env(safe-area-inset-bottom));
   background: var(--grund); border-radius: 22px 22px 0 0;
   box-shadow: 0 -2px 16px rgba(17, 22, 28, .16);
   display: flex; flex-direction: column; gap: 10px;
@@ -257,11 +258,11 @@ body:has(#vorschlaege:not([hidden])) #tempoecke { display: none; }
 }
 #status span + span::before { content: ' · '; }
 #status .st-an { color: var(--text); font-weight: 700; }
-#status .st-warn { color: var(--orange); }
 #knoepfe { flex: none; display: flex; gap: 8px; }
 #knoepfe button { height: 48px; border: 0; border-radius: 999px; font-size: 15px; font-weight: 650; }
 #k-stau { display: none; padding: 0 16px; background: var(--rot); color: #fff; }
 body.route #k-stau { display: block; }
+#k-stau.zurueck { background: var(--mulde); color: var(--text); }
 #k-mehr { width: 48px; background: var(--mulde); display: grid; place-items: center; }
 #k-mehr svg { width: 24px; height: 24px; }
 
@@ -270,22 +271,20 @@ body.navi #suchzeile, body.navi #vorschlaege, body.navi #hausnr, body.navi #fav,
 body.navi #stoppliste, body.navi #varianten { display: none; }
 /* Gerade gewaehlt oder neu gerechnet: die Wege stehen kurz zur Wahl */
 body.navi.wahl #varianten:not([hidden]) { display: flex; }
+body.navi #tafel { padding-top: 8px; }
+body.navi #k-stau { padding: 0 14px; }
+body.navi #k-stau .lang { display: none; }
 body.navi #status:has(.st-an) {
-  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 0;
-  white-space: normal; color: var(--text);
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 0;
+  white-space: nowrap; color: var(--text);
 }
 body.navi #status span::before { content: none; }
-body.navi #status .st-an { font-size: 30px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; }
-body.navi #status .st-rest { font-size: 16px; font-weight: 600; color: var(--leise); }
-body.navi #status .st-ziel, body.navi #status .st-warn {
-  flex-basis: 100%; font-size: 14px; color: var(--leise);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-body.navi #status .st-warn { color: var(--orange); }
-/* Ziel mit Anschrift: darf zwei Zeilen brauchen, neben dem Stau-Knopf ist es eng */
-body.navi #status .st-ziel {
-  white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
-}
+body.navi #status .st-an { font-size: 24px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; }
+body.navi #status .st-rest { font-size: 15px; font-weight: 600; color: var(--leise); }
+/* Zweite Zeile: Stau und Ziel, immer einzeilig. Der Stau bleibt ganz, das Ziel kuerzt. */
+body.navi #status .st-unten { flex-basis: 100%; display: flex; gap: 8px; min-width: 0; font-size: 14px; }
+body.navi #status .st-ziel { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--leise); }
+#status .st-stau, #status .st-warn { flex: none; color: var(--orange); font-weight: 600; }
 
 /* --------------------------------------------- Kartenknoepfe rechts am Rand */
 #seite {

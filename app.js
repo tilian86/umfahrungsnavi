@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v60';
+  var STAND = 'v61';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -387,6 +387,39 @@
     document.body.classList.toggle('route', !!(ziel && routePunkte.length));
   }
   // Die Bedienflaechen folgen der Karte: tags hell, mit Nachtansicht dunkel
+  // Nachtansicht 'auto' | 'an' | 'aus' (v61, Florian 27.12.2026: „jetzt ist
+  // eigentlich Nacht, aber er nimmt trotzdem die Tagansicht“). Auto richtet
+  // sich nach der Sonne am Standort, nicht nach der Uhr: im Dezember ist es um
+  // halb fünf dunkel, im Juni erst nach halb zehn.
+  var nachtWahl = 'auto';
+  function sonnenhoehe(lat, lon, t) {
+    var g2 = Math.PI / 180, d = t / 86400000 - 10957.5;     // Tage seit 1.1.2000, 12 Uhr
+    var g = (357.529 + 0.98560028 * d) * g2;
+    var l = (280.459 + 0.98564736 * d + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * g2;
+    var e = 23.439 * g2;
+    var ra = Math.atan2(Math.cos(e) * Math.sin(l), Math.cos(l));
+    var dek = Math.asin(Math.sin(e) * Math.sin(l));
+    var h = ((18.697374558 + 24.06570982441908 * d) * 15 + lon) * g2 - ra;
+    return Math.asin(Math.sin(lat * g2) * Math.sin(dek) +
+                     Math.cos(lat * g2) * Math.cos(dek) * Math.cos(h)) / g2;
+  }
+  function nachtSoll() {
+    if (nachtWahl !== 'auto') return nachtWahl === 'an';
+    var o = standort || [48.8, 9.2];                        // ohne GPS: Süddeutschland
+    return sonnenhoehe(o[0], o[1], Date.now()) < -2;        // gut 15 Minuten nach Sonnenuntergang
+  }
+  function nachtPruefen() {
+    var soll = nachtSoll();
+    if (soll === nacht) return;
+    nacht = soll;
+    themaSetzen();
+    stilSetzen();
+  }
+  function nachtKnopf() {
+    $('s-nacht').textContent = nachtWahl === 'auto' ? 'automatisch' : nachtWahl;
+    schalter('s-nacht', nachtWahl !== 'aus');
+  }
+
   function themaSetzen() {
     document.body.classList.toggle('nacht', nacht);
     var m = document.querySelector('meta[name="theme-color"]');
@@ -711,6 +744,7 @@
   }
 
   function sperrenZeichnen() {
+    stauKnopf();
     if (!karte.getSource('sperrzonen')) return;
     karte.getSource('sperrzonen').setData({
       type: 'FeatureCollection',
@@ -1127,12 +1161,71 @@
   // legt zwei enge Sperren auf die eigene Route direkt voraus und rechnet
   // neu - diesmal mit erzwungenem Schleichweg-Vorschlag, egal wie lang die
   // Fahrt ist. Kein Warten auf TomTom oder Meldungen.
+  // Seit v61 ein Umschalter (Florian 27.12.2026: „kann ich das auch wieder
+  // rueckgaengig machen, wenn ich versehentlich drauf geklickt habe?“): der
+  // zweite Druck nimmt den Stau zurueck. Vorher blieben die beiden Sperren
+  // liegen, bis man sie im Menue mitsamt allen Stopps loeschte.
+  var AUSWEICH_MEHR = 12;              // Minuten, die eine Umfahrung mehr kosten darf
+  var AUSWEICH_HALTEN = 20 * 60 * 1000, AUSWEICH_WEIT = 3000;
+  var ausweich = null;                 // { min, wunsch, offen } - Lage beim Druecken
+  var routeSatz = '';                  // Meldung, die nach dem Rechnen stehen soll
+  function istVorMir(sp) { return sp.text === 'Stau vor mir'; }
+
+  function stauKnopf() {
+    var an = sperren.some(istVorMir), k = $('k-stau');
+    if (!an && ausweich) { variantenWunsch = ausweich.wunsch; ausweich = null; }
+    k.classList.toggle('zurueck', an);
+    k.innerHTML = an ? 'Kein Stau' : 'Stau<span class="lang"> umfahren</span>';
+    k.setAttribute('aria-label', an ? 'Kein Stau, zurück auf die normale Strecke' : 'Stau umfahren');
+  }
+  function vorMirLeeren() {
+    if (!sperren.some(istVorMir)) return;
+    sperren = sperren.filter(function (sp) { return !istVorMir(sp); });
+    schleichErzwingen = false;
+    sperrenZeichnen();
+    stoerfahne();
+  }
+  function ausweichenZurueck(satz) {
+    vorMirLeeren();
+    routeSatz = satz;
+    if (sprache) { letzterText = ''; sagen(satz); }
+    route();
+  }
+  // Lohnt sich die Umfahrung? Sie muss an den Stau-Stellen vorbeifuehren und
+  // darf hoechstens AUSWEICH_MEHR laenger dauern als der bisherige Weg. Sonst
+  // bleibt es beim bisherigen - in v60 schickte der Knopf einen auch fuer
+  // zehn Minuten Stau ueber einen 27 Minuten laengeren Schleichweg.
+  // `letzter`: es kommen keine Wege mehr nach, jetzt wird entschieden.
+  function ausweichPruefen(letzter) {
+    if (!ausweich || !ausweich.offen) return;
+    var zonen = sperren.filter(istVorMir), beste = -1;
+    varianten.forEach(function (v, i) {
+      if (zonen.some(function (sp) { return streckeImKreis(v.koord, sp.ort, 60) > 0; })) return;
+      if (beste < 0 || zeit(v) < zeit(varianten[beste])) beste = i;
+    });
+    var mehr = beste < 0 ? Infinity : Math.round(zeit(varianten[beste]) - ausweich.min);
+    if (mehr <= AUSWEICH_MEHR) {
+      ausweich.offen = false;
+      if (beste !== variante) variantenWaehlen(beste);
+      var v = varianten[beste];
+      // Weicht man unterwegs ab, soll dieselbe Art Weg weitergelten
+      variantenWunsch = { marke: v.marke || '', km: v.km };
+      info('Umfahrung gefunden' + (mehr > 0 ? ', ' + mehr + ' min länger' : '') +
+           '. „Kein Stau“ bringt dich zurück.');
+    } else if (letzter) {
+      ausweichenZurueck('Umfahrung lohnt sich nicht, ich bleibe auf der Strecke.');
+    }
+  }
+
   function ausweichen() {
     if (!ziel || !routePunkte.length || !standort) { info('Erst ein Ziel setzen'); return; }
-    // Nochmal gedrueckt = neue Lage: alte Vor-mir-Sperren ersetzen, nicht stapeln
-    sperren = sperren.filter(function (sp) { return sp.text !== 'Stau vor mir'; });
-    sperrenZeichnen();
+    if (sperren.some(istVorMir)) { ausweichenZurueck('Kein Stau: zurück auf die normale Strecke.'); return; }
     var idx = routenIndex(standort);
+    var alt = varianten[variante], ganz = kumWeg[kumWeg.length - 1] || 1;
+    var lage = {
+      min: (alt ? alt.min * (ganz - kumWeg[idx]) / ganz : 0) + stauAufRoute(Math.max(0, idx - 1)),
+      wunsch: variantenWunsch, offen: true
+    };
     var abHier = kumWeg[idx];
     [300, 900].forEach(function (voraus) {
       for (var i = idx; i < routePunkte.length; i++) {
@@ -1143,6 +1236,8 @@
         }
       }
     });
+    if (!sperren.some(istVorMir)) { info('Zu nah am Ziel für eine Umfahrung'); return; }
+    ausweich = lage;
     schleichErzwingen = true;
     if (sprache) { letzterText = ''; sagen('Weiche aus'); }
     info('Weiche aus – suche Nebenstraßen …');
@@ -1182,8 +1277,14 @@
   // Kreisen (900 m): eine Umfahrung streift sie oft nur am Rand.
   function durchfahrenPruefen(ll) {
     sperren.slice().forEach(function (sp) {
-      if (!istAuto(sp)) return;
       var d = abstand(ll, sp.ort);
+      // „Stau vor mir“ gilt nur fuer den Moment: durchfahren, weit weg oder
+      // alt - dann faellt er. Andere Handsperren bleiben, bis man sie loescht.
+      if (istVorMir(sp) && (d > AUSWEICH_WEIT || Date.now() - sp.bestaetigt > AUSWEICH_HALTEN)) {
+        sperreStreichen(sp);
+        return;
+      }
+      if (!istAuto(sp) && !istVorMir(sp)) return;
       if (d < sp.radius) sp.drin = true;
       else if (sp.drin && d > sp.radius + 150 &&
                !streckeImKreis(routePunkte.slice(Math.max(0, lotIdx - 1)), sp.ort, sp.radius)) {
@@ -1593,6 +1694,7 @@
     fahrtMerken();
     // Neues Ziel, neue Lage: Staus der alten Strecke nicht mitschleppen
     sperrenLeeren('autobahn'); sperrenLeeren('tomtom'); sperrenLeeren('tic');
+    vorMirLeeren();
     // Gewaehlt heisst losfahren: Karte folgt, Zielfeld macht Platz
     naviOffenBis = 0;
     folgenSetzen(true);
@@ -1620,6 +1722,7 @@
     stopps = (f.stopps || []).filter(function (sp) { return sp && sp.ort && sp.ort.length === 2; });
     stoppMarkenZeichnen(); stoppListeZeichnen();
     zielSetzen(f.ziel[0], f.ziel[1], f.name);
+    zielPruefen(f.ziel[0], f.ziel[1], f.name);
   }
 
   function zielMerken(n, lat, lon) {
@@ -1646,6 +1749,7 @@
     routenZeichnen();
     blitzerZeichnen();
     sperrenLeeren('autobahn'); sperrenLeeren('tomtom'); sperrenLeeren('tic');
+    vorMirLeeren(); routeSatz = '';
     clearTimeout(bremsTimer); bremsTimer = null;
     gerechneteNogos = null; verkehrLuecke = '';
     $('varianten').hidden = true;
@@ -1993,6 +2097,9 @@
         }
         // Kennungen und Blitzer fuer den Weg, der wirklich gefahren wird
         umgebungNachladen(varianten[variante]);
+        if (routeSatz) { info(routeSatz); routeSatz = ''; }
+        ausweichPruefen(!ergebnisse.spaeter);
+        if (lauf !== laeuft) return;           // Umfahrung verworfen, es rechnet schon neu
 
         // Zusatz-Varianten von brouter.de nachtragen. Der gewaehlte Weg bleibt
         // derselbe (kein neues Zeichnen der Fuehrung, keine Ansage) - es kommen
@@ -2025,7 +2132,9 @@
           if (vorher < 2 && varianten.length > 1) auswahlBis = Date.now() + 25000;
           routenZeichnen();
           variantenZeigen();
-        }).catch(function () {});
+        }).catch(function () {}).then(function () {
+          if (lauf === laeuft) ausweichPruefen(true);
+        });
       });
     });
     // Ohne diesen Fang klebt die Statuszeile bei einem Fehler irgendwo in der
@@ -2475,13 +2584,25 @@
       var e = document.createElement('span');
       e.className = klasse; e.textContent = text; st.appendChild(e);
     }
+    // Zwei Zeilen statt vier (v61, Florian 27.12.2026: „unten ist überproportional
+    // hoch“): oben Ankunft, Minuten, Kilometer - unten Stau und Ziel. Der Ort
+    // steht vorn, damit beim Abschneiden nicht ausgerechnet er fehlt.
+    var km = rest / 1000;
     teil('st-an', 'an ' + uhrzeit(restMin + stau));
-    teil('st-rest', Math.round(restMin + stau) + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
-      ' · ' + (rest / 1000).toFixed(1).replace('.', ',') + ' km');
-    var zt = nameTeile(zielName || 'Ziel');
-    teil('st-ziel', '→ ' + zt.titel + (zt.adresse ? ' · ' + zt.adresse : ''));
+    teil('st-rest', Math.round(restMin + stau) + ' min · ' +
+      (km < 10 ? km.toFixed(1).replace('.', ',') : Math.round(km)) + ' km');
+    var unten = document.createElement('span');
+    unten.className = 'st-unten';
+    function klein(klasse, text) {
+      var e = document.createElement('span');
+      e.className = klasse; e.textContent = text; unten.appendChild(e);
+    }
+    if (stau) klein('st-stau', '+' + stau + ' min Stau');
     // Ohne Verkehrsdaten ist "kein Stau" keine Aussage - dazusagen
-    if (verkehrLuecke) teil('st-warn', '⚠ Verkehrsdaten fehlen');
+    else if (verkehrLuecke) klein('st-warn', '⚠ ohne Staudaten');
+    var zt = (zielName || 'Ziel').split(/\s*,\s*/).filter(Boolean);
+    klein('st-ziel', '→ ' + (zt.length > 1 ? zt[zt.length - 1] + ', ' + zt.slice(0, -1).join(', ') : zt[0]));
+    st.appendChild(unten);
   }
 
   /* ---------------------------------------------------- Tempolimit-Schild */
@@ -3597,6 +3718,7 @@
         gebiet: pr.type === 'county' || pr.type === 'state' || pr.type === 'country' || pr.osm_key === 'boundary',
         istOrt: pr.osm_key === 'place' && /^(city|town|village|hamlet|suburb)$/.test(pr.osm_value || ''),
         lat: c[1], lon: c[0], ort: ort, strassenname: strasse,
+        hausnummer: pr.housenumber || '', teilort: pr.district || '',
         // Eine Straße ohne Hausnummer: dann lohnt die Nachfrage nach der Nummer
         nurStrasse: pr.osm_key === 'highway' && !pr.housenumber
       };
@@ -3615,6 +3737,108 @@
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
       .then(photonTreffer)
       .catch(function () { return []; });
+  }
+
+  /* ------------------------------------------- Stimmt der Punkt zur Anschrift? */
+  // „Hier als Favorit speichern“ nimmt den Standort. Tippt man dazu eine
+  // Anschrift ein und steht gerade woanders, heisst das Ziel richtig und liegt
+  // falsch - so fuhr Staufunk am 27.12.2026 in die falsche Stadt, und
+  // die Route sah nur „komisch“ aus. Seit v61 wird jedes gespeicherte Ziel mit
+  // Anschrift einmal gegen die Adresssuche gehalten und notfalls berichtigt.
+  function glatt(s) {
+    return String(s || '').toLowerCase().replace(/ß/g, 'ss').replace(/str\.?(?=$|\s|\d)/g, 'strasse')
+      .replace(/[\s\-.]/g, '');
+  }
+  // "Laden, Gartenstraße 7, Reutlingen" oder "Gartenstraße 7 Reutlingen"
+  function anschriftLesen(name) {
+    var teile = String(name || '').split(/\s*[,·]\s*/).filter(Boolean);
+    for (var i = 0; i < teile.length; i++) {
+      var t = teile[i].match(/^(.*[a-zäöüß.])\s+(\d{1,4}\s?[a-z]?)(?:\s+(?:\d{5}\s+)?([a-zäöü][^\d]+))?$/i);
+      if (!t) continue;
+      var ort = t[3] || (i < teile.length - 1 ? teile[teile.length - 1].replace(/^\d{5}\s+/, '') : '');
+      return { strasse: t[1], nr: t[2].replace(/\s/g, ''), ort: ort };
+    }
+    return null;
+  }
+  // Liefert { punkte, genau } oder null. Nur gleiche Straße im gleichen Ort
+  // zählt - lieber nichts finden als ein richtiges Ziel verbiegen.
+  function anschriftSuchen(a) {
+    var ort = glatt(a.ort);
+    function passende(liste) {
+      return liste.filter(function (t) {
+        return glatt(t.strassenname) === glatt(a.strasse) &&
+               [glatt(t.ort), glatt(t.teilort), glatt(t.ort + t.teilort)].indexOf(ort) >= 0;
+      });
+    }
+    return photonFragen(a.strasse + ' ' + a.nr + ', ' + a.ort, '', 15).then(function (liste) {
+      var da = passende(liste);
+      // Hausnummer unbekannt: dann wenigstens die Straße
+      return da.length ? da : photonFragen(a.strasse + ', ' + a.ort, '', 15).then(passende);
+    }).then(function (da) {
+      var genau = da.filter(function (t) { return glatt(t.hausnummer) === glatt(a.nr); });
+      var gut = (genau.length ? genau : da).map(function (t) { return [t.lat, t.lon]; });
+      // Dieselbe Straße gibt es in zwei Teilorten: nicht raten
+      if (!gut.length || gut.some(function (p) { return abstand(p, gut[0]) > 3000; })) return null;
+      return { punkte: gut, genau: genau.length > 0 };
+    });
+  }
+  // Verspricht den richtigen Punkt - oder null, wenn der gespeicherte stimmt
+  // oder sich nichts sagen lässt. Geprüftes wird gemerkt, nicht neu gefragt.
+  function punktPruefen(lat, lon, name) {
+    var a = anschriftLesen(name), l = [];
+    if (!a || !a.ort) return Promise.resolve(null);
+    var marke = glatt(name) + '|' + lat.toFixed(4) + '|' + lon.toFixed(4);
+    try { l = JSON.parse(geholt('geprueft', '[]')); } catch (e) {}
+    if (l.indexOf(marke) >= 0) return Promise.resolve(null);
+    return anschriftSuchen(a).then(function (f) {
+      if (!f) return null;
+      var weg = Math.min.apply(null, f.punkte.map(function (p) { return abstand(p, [lat, lon]); }));
+      if (weg > (f.genau ? 1000 : 2000)) return f.punkte[0];
+      merken('geprueft', JSON.stringify([marke].concat(l).slice(0, 20)));
+      return null;
+    });
+  }
+  function punktBerichtigen(name, alt, neu) {
+    ['favoriten', 'ziele'].forEach(function (wo) {
+      var l;
+      try { l = JSON.parse(geholt(wo, '[]')); } catch (e) { return; }
+      l.forEach(function (z) {
+        if (z.n === name && abstand([z.lat, z.lon], alt) < 60) { z.lat = neu[0]; z.lon = neu[1]; }
+      });
+      merken(wo, JSON.stringify(l));
+    });
+  }
+  // Beim Losfahren zu einem gespeicherten Ziel: die Route rechnet sofort, die
+  // Prüfung läuft nebenher und lenkt um, wenn der Punkt falsch liegt.
+  function zielPruefen(lat, lon, name) {
+    punktPruefen(lat, lon, name).then(function (neu) {
+      if (!neu) return;
+      punktBerichtigen(name, [lat, lon], neu);
+      if (!ziel || ziel[0] !== lat || ziel[1] !== lon) return;
+      var satz = 'Das gespeicherte Ziel lag falsch. Ich fahre jetzt zur richtigen Adresse.';
+      routeSatz = satz;
+      zielSetzen(neu[0], neu[1], name);
+      if (sprache) { letzterText = ''; sagen(satz); }
+    }).catch(function () {});
+  }
+  // Kurz nach dem Start still alle gespeicherten Ziele durchgehen, einzeln
+  // und mit Pause - Photon ist ein Dienst von Freiwilligen.
+  function gespeichertePruefen() {
+    var alle = favHolen();
+    try { alle = alle.concat(JSON.parse(geholt('ziele', '[]'))); } catch (e) {}
+    var geheilt = 0;
+    alle.slice(0, 12).reduce(function (kette, z) {
+      return kette.then(function () {
+        if (!z || !anschriftLesen(z.n)) return;
+        return punktPruefen(z.lat, z.lon, z.n).then(function (neu) {
+          if (neu) { punktBerichtigen(z.n, [z.lat, z.lon], neu); geheilt++; }
+          return new Promise(function (ok) { setTimeout(ok, 1200); });
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      if (geheilt && !ziel) info(geheilt === 1 ? 'Ein gespeichertes Ziel lag falsch und ist berichtigt.'
+                                               : geheilt + ' gespeicherte Ziele lagen falsch und sind berichtigt.');
+    }).catch(function () {});
   }
 
   /* ------------------------------------------------------ Koordinaten als Ziel */
@@ -3695,7 +3919,7 @@
       stoppmodus = false; knopfStand();
       stoppHinzufuegen(lat, lon, name);
       $('suche').value = zielName.split(',')[0];
-    } else zielSetzen(lat, lon, name);
+    } else { zielSetzen(lat, lon, name); zielPruefen(lat, lon, name); }
   }
 
   function sucheAktivieren() {
@@ -3987,7 +4211,11 @@
       .then(function (treffer) {
         // Nur Treffer, die wirklich eine Hausnummer tragen
         var passend = treffer.filter(function (t) { return !t.nurStrasse; });
-        var ziel1 = passend[0] || null;
+        // Erst genau dieses Haus, sonst ein Haus derselben Straße. Früher galt
+        // der erste Treffer - das konnte auch ein Haus in der Nachbarstraße sein.
+        var gleiche = passend.filter(function (t) { return glatt(t.strassenname) === glatt(strasse); });
+        var ziel1 = gleiche.filter(function (t) { return glatt(t.hausnummer) === glatt(nr); })[0] ||
+                    gleiche[0] || null;
         hausnrSchliessen();
         $('suche').blur();
         if (ziel1) {
@@ -4027,7 +4255,7 @@
   }
   var favOrt = null;
   function favFragen(lat, lon, name, was) {
-    favOrt = { lat: lat, lon: lon };
+    favOrt = { lat: lat, lon: lon, hier: was === 'aktueller Standort' };
     $('vorschlaege').hidden = true;
     hausnrSchliessen();
     $('fav-wo').textContent = was;
@@ -4052,6 +4280,18 @@
     favSchliessen();
     $('suche').blur();
     info('Favorit \u201e' + n + '\u201c gespeichert');
+    // Anschrift eingetippt, aber gespeichert ist der Standort: die Anschrift gilt
+    var a = o.hier && anschriftLesen(n);
+    if (!a) return;
+    var offen = 'Gespeichert ist dein aktueller Standort, nicht die Adresse. Für die Adresse erst das Ziel suchen, dann speichern.';
+    if (!a.ort) { info(offen); return; }
+    anschriftSuchen(a).then(function (f) {
+      if (!f) { info(offen); return; }
+      var weg = Math.min.apply(null, f.punkte.map(function (p) { return abstand(p, [o.lat, o.lon]); }));
+      if (weg <= (f.genau ? 300 : 2000)) return;
+      punktBerichtigen(n, [o.lat, o.lon], f.punkte[0]);
+      info('Favorit \u201e' + n + '\u201c gespeichert \u2013 an der Adresse, nicht an deinem Standort');
+    });
   }
   function favAktivieren() {
     $('fav-weg').onclick = favSchliessen;
@@ -4322,12 +4562,10 @@
     $('blende').onclick = function () { sheetZeigen(false); };
 
     $('s-nacht').onclick = function () {
-      nacht = !nacht;
-      themaSetzen();
-      $('s-nacht').textContent = nacht ? 'an' : 'aus';
-      schalter('s-nacht', nacht);
-      merken('nacht', nacht ? '1' : '0');
-      stilSetzen();
+      nachtWahl = { auto: 'an', an: 'aus', aus: 'auto' }[nachtWahl];
+      merken('nacht', nachtWahl);
+      nachtKnopf();
+      nachtPruefen();
     };
 
     $('s-blitzer').onclick = function () {
@@ -4496,7 +4734,10 @@
   /* ------------------------------------------------------------------ Start */
   function start() {
     if (naviNativ && window.__funk) window.__funk.an('navi.stand', naviStand);
-    nacht       = geholt('nacht', '0') === '1';
+    // Bis v60 stand hier '1' oder '0'; '0' war nur die Vorgabe, nie ein Wunsch
+    nachtWahl   = geholt('nacht', 'auto');
+    nachtWahl   = nachtWahl === '1' ? 'an' : /^(an|aus)$/.test(nachtWahl) ? nachtWahl : 'auto';
+    nacht       = nachtSoll();
     themaSetzen();
     blitzWarnen = geholt('blitzer', '1') === '1';
     verkehrAn   = geholt('verkehr', '1') === '1';
@@ -4534,7 +4775,9 @@
     folgenKnopf();
     bannerHoeheMelden();
     schalter('k-sprache', sprache);
-    schalter('s-nacht', nacht);   $('s-nacht').textContent   = nacht ? 'an' : 'aus';
+    nachtKnopf(); stauKnopf();
+    setInterval(nachtPruefen, 60000);
+    setTimeout(gespeichertePruefen, 8000);
     schalter('s-blitzer', blitzWarnen); $('s-blitzer').textContent = blitzWarnen ? 'an' : 'aus';
     schalter('s-musik', musikWeiter);   $('s-musik').textContent = musikWeiter ? 'an' : 'aus';
     // Nur in der iPhone-App mit Uhr-Bruecke (Funkzentrale, Werkstatt) gibt es den Schalter
@@ -4619,7 +4862,10 @@
         varianten: varianten.length, limit: limitAktuell,
         gpsStill: letzteMeldung ? Date.now() - letzteMeldung : null,
         strassenLauf: strassenLauf ? strassenLauf.laeufe.length : 0 }; },
-      profil: function () { return profilId; }
+      profil: function () { return profilId; },
+      // v61: Stau-Knopf, Zielpruefung, Nachtansicht
+      anschriftLesen: anschriftLesen, punktPruefen: punktPruefen, sonnenhoehe: sonnenhoehe,
+      zielOderStopp: zielOderStopp, ausweich: function () { return ausweich; }
     };
   }
 
