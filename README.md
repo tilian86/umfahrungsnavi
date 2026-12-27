@@ -75,6 +75,13 @@ beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
 
 ## Änderungen
 
+**v62 (27.12.2026)** — Wo beginnt der Stau?
+- „Stau“ fragt kurz nach: Hier, 1 km, 2 km oder 5 km voraus. Ohne Antwort gilt nach 5 Sekunden „Hier“;
+  ein zweiter Druck bricht ab. Je weiter weg, desto länger ist das gesperrte Stück.
+- Liegt eine Vollsperrung dicht am Ziel, lehnte BRouter die ganze Anfrage ab und die App lief im
+  Notlauf ohne Stauumfahrung. Jetzt geht dieselbe Anfrage mit teuren statt gesperrten Zonen nochmal raus.
+- Umfahrungen, die nur in der Nähe der Staustelle vorbeiführen, fallen nicht mehr durch.
+
 **v61 (27.12.2026)** — Falsch gespeicherte Ziele, Stau zurücknehmen, Nacht von selbst:
 - Ein gespeichertes Ziel mit Anschrift wird einmal gegen die Adresssuche gehalten. Liegt der
   Punkt woanders (passierte über „Hier als Favorit speichern“ mit eingetippter Adresse), fährt

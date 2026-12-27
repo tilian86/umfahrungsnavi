@@ -249,6 +249,23 @@ body:has(#vorschlaege:not([hidden])) #tempoecke { display: none; }
 #varianten button.gewaehlt { border-color: var(--akzent); background: var(--akzent-hell); }
 #varianten button.gewaehlt b, #varianten button.gewaehlt .v-dauer { color: var(--akzent); }
 
+/* Stau gedrueckt: Wie weit weg? Gross genug fuers Antippen beim Fahren */
+#stauwo { display: flex; align-items: center; gap: 8px; }
+#stauwo[hidden] { display: none; }
+#stauwo span { flex: none; max-width: 62px; font-size: 13px; line-height: 1.2; color: var(--leise); }
+#stauwo button {
+  flex: 1; min-width: 0; height: 56px; border: 0; border-radius: 16px;
+  background: var(--mulde); color: var(--text); font-size: 18px; font-weight: 700;
+  white-space: nowrap;
+}
+/* „Hier“ laeuft voll: Dann gilt es von selbst (STAU_FRAGE in app.js) */
+#stauwo .gleich {
+  color: #fff; background: linear-gradient(var(--rot), var(--rot)) no-repeat 0 0 / 0 100%, #8a8f98;
+  animation: stauwo-voll 5s linear forwards;
+}
+@keyframes stauwo-voll { to { background-size: 100% 100%, auto; } }
+body:has(#stauwo:not([hidden])) #varianten { display: none !important; }
+
 /* Fusszeile: links Ankunft bzw. Hinweis, rechts Stau-Knopf und Menue */
 #fuss { display: flex; align-items: center; gap: 10px; min-height: 48px; }
 #status {

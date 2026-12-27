@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v61';
+  var STAND = 'v62';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -1009,10 +1009,12 @@
   // Rechnung, nicht BRouters Kosten. `fuerWahl`: Hand- und Vollsperren
   // zaehlen dann so schwer, wie sie beim Routing wiegen (Vergleich der
   // Vorschlaege), sonst wie gemeldet (Anzeige der Ankunftszeit).
-  function stauAuf(koord, fuerWahl) {
+  // `ohneVorMir`: die Stellen des Stau-Knopfs nicht mitzaehlen.
+  function stauAuf(koord, fuerWahl, ohneVorMir) {
     var summe = 0;
     if (!koord || koord.length < 2) return 0;
     sperren.forEach(function (sp) {
+      if (ohneVorMir && istVorMir(sp)) return;
       var min = fuerWahl ? wahlMinuten(sp) : sp.minuten;
       if (!min) return;
       var drin = streckeImKreis(koord, sp.ort, sp.radius);
@@ -1156,6 +1158,16 @@
     }).join('|');
   }
 
+  // Rueckhalt zu `punkte`: BRouter legt Start und Ziel erst auf die naechste
+  // Strasse und prueft DANN - eine Vollsperrung 390 m neben dem Ziel lehnte er
+  // so noch ab (Stuttgart, 27.12.2026), und die App lief im Notlauf. Kommt
+  // dieser Fehler, geht dieselbe Anfrage mit teuren statt harten Zonen raus.
+  function nogosWeich(nogos) {
+    return nogos.replace(/^&nogos=/, '').split('|').map(function (z) {
+      return z.split(',').length === 3 ? z + ',' + NOGO_AM_PUNKT : z;
+    }).join('|').replace(/^(?=.)/, '&nogos=');
+  }
+
   /* ------------------------------------------------------- Sofort ausweichen */
   // Fuer den Moment, in dem man IM Stau steht, den keine Quelle meldet:
   // legt zwei enge Sperren auf die eigene Route direkt voraus und rechnet
@@ -1172,13 +1184,54 @@
   function istVorMir(sp) { return sp.text === 'Stau vor mir'; }
 
   function stauKnopf() {
-    var an = sperren.some(istVorMir), k = $('k-stau');
+    var an = sperren.some(istVorMir), k = $('k-stau'), fragt = !$('stauwo').hidden;
     if (!an && ausweich) { variantenWunsch = ausweich.wunsch; ausweich = null; }
-    k.classList.toggle('zurueck', an);
-    k.innerHTML = an ? 'Kein Stau' : 'Stau<span class="lang"> umfahren</span>';
-    k.setAttribute('aria-label', an ? 'Kein Stau, zurück auf die normale Strecke' : 'Stau umfahren');
+    k.classList.toggle('zurueck', an || fragt);
+    k.innerHTML = fragt ? 'Abbrechen' : an ? 'Kein Stau' : 'Stau<span class="lang"> umfahren</span>';
+    k.setAttribute('aria-label', fragt ? 'Doch kein Stau' :
+      an ? 'Kein Stau, zurück auf die normale Strecke' : 'Stau umfahren');
+  }
+
+  // Wie weit weg ist der Stau? (v62, Florian 27.12.2026: „ist es dann nicht
+  // relevant, wie weit der Stau vor mir in etwa ist?“) Ist er noch weg, kann
+  // die Umfahrung an einer spaeteren Abfahrt beginnen; bei „Hier“ muss es die
+  // naechste sein. Ohne Antwort gilt nach STAU_FRAGE „Hier“ - im Stau selbst
+  // genuegt also weiter ein einziger Druck.
+  var STAU_FRAGE = 5000, stauFrageUhr = null;
+  // km: Taste; ab: Stellen der Sperren in Metern voraus. Weiter weg wird die
+  // Schaetzung ungenauer, deshalb decken mehr Sperren ein laengeres Stueck ab.
+  var STAU_STUFEN = [
+    { km: 0, name: 'Hier', ab: [300, 900] },
+    { km: 1, name: '1 km', ab: [1000, 1600] },
+    { km: 2, name: '2 km', ab: [2000, 2600, 3200] },
+    { km: 5, name: '5 km', ab: [4500, 5100, 5700, 6300] }
+  ];
+  function stauFrageZu() {
+    clearTimeout(stauFrageUhr);
+    if ($('stauwo').hidden) return;
+    $('stauwo').hidden = true;
+    stauKnopf();
+  }
+  function stauFragen() {
+    var rest = (kumWeg[kumWeg.length - 1] || 0) - kumWeg[routenIndex(standort)];
+    var stufen = STAU_STUFEN.filter(function (s) { return !s.km || s.ab[0] + 500 < rest; });
+    if (stufen.length < 2) { ausweichenAb(STAU_STUFEN[0]); return; }
+    var feld = $('stauwo');
+    feld.innerHTML = '<span>Wie weit weg?</span>';
+    stufen.forEach(function (s) {
+      var b = document.createElement('button');
+      b.textContent = s.name;
+      if (!s.km) b.className = 'gleich';
+      b.onclick = function () { stauFrageZu(); ausweichenAb(s); };
+      feld.appendChild(b);
+    });
+    feld.hidden = false;
+    stauKnopf();
+    clearTimeout(stauFrageUhr);
+    stauFrageUhr = setTimeout(function () { stauFrageZu(); ausweichenAb(STAU_STUFEN[0]); }, STAU_FRAGE);
   }
   function vorMirLeeren() {
+    stauFrageZu();
     if (!sperren.some(istVorMir)) return;
     sperren = sperren.filter(function (sp) { return !istVorMir(sp); });
     schleichErzwingen = false;
@@ -1196,14 +1249,20 @@
   // bleibt es beim bisherigen - in v60 schickte der Knopf einen auch fuer
   // zehn Minuten Stau ueber einen 27 Minuten laengeren Schleichweg.
   // `letzter`: es kommen keine Wege mehr nach, jetzt wird entschieden.
+  // Verglichen wird mit demselben Mass wie `ausweich.min` (Fahrzeit plus
+  // gemeldete Staus). zeit() taugt hier nicht: Sie rechnet Handsperren mit
+  // 30 Minuten je Kreis, und schon eine Parallelstrasse am Rand des Kreises
+  // liess eine 5 Minuten laengere Umfahrung durchfallen. Ob ein Weg durch die
+  // Stau-Stellen fuehrt, prueft die 60-m-Abfrage.
+  function umfahrungsZeit(v) { return v.min + stauAuf(v.koord, false, true); }
   function ausweichPruefen(letzter) {
     if (!ausweich || !ausweich.offen) return;
     var zonen = sperren.filter(istVorMir), beste = -1;
     varianten.forEach(function (v, i) {
       if (zonen.some(function (sp) { return streckeImKreis(v.koord, sp.ort, 60) > 0; })) return;
-      if (beste < 0 || zeit(v) < zeit(varianten[beste])) beste = i;
+      if (beste < 0 || umfahrungsZeit(v) < umfahrungsZeit(varianten[beste])) beste = i;
     });
-    var mehr = beste < 0 ? Infinity : Math.round(zeit(varianten[beste]) - ausweich.min);
+    var mehr = beste < 0 ? Infinity : Math.round(umfahrungsZeit(varianten[beste]) - ausweich.min);
     if (mehr <= AUSWEICH_MEHR) {
       ausweich.offen = false;
       if (beste !== variante) variantenWaehlen(beste);
@@ -1219,7 +1278,13 @@
 
   function ausweichen() {
     if (!ziel || !routePunkte.length || !standort) { info('Erst ein Ziel setzen'); return; }
+    if (!$('stauwo').hidden) { stauFrageZu(); return; }
     if (sperren.some(istVorMir)) { ausweichenZurueck('Kein Stau: zurück auf die normale Strecke.'); return; }
+    stauFragen();
+  }
+
+  function ausweichenAb(stufe) {
+    if (!ziel || !routePunkte.length || !standort) return;
     var idx = routenIndex(standort);
     var alt = varianten[variante], ganz = kumWeg[kumWeg.length - 1] || 1;
     var lage = {
@@ -1227,7 +1292,7 @@
       wunsch: variantenWunsch, offen: true
     };
     var abHier = kumWeg[idx];
-    [300, 900].forEach(function (voraus) {
+    stufe.ab.forEach(function (voraus) {
       for (var i = idx; i < routePunkte.length; i++) {
         if (kumWeg[i] - abHier >= voraus) {
           sperreHinzufuegen({ ort: routePunkte[i], radius: 200, minuten: 10,
@@ -1237,6 +1302,10 @@
       }
     });
     if (!sperren.some(istVorMir)) { info('Zu nah am Ziel für eine Umfahrung'); return; }
+    // Eine Sperre in 5 km Entfernung darf nicht gleich als „weit weg“ verfallen
+    sperren.filter(istVorMir).forEach(function (sp) {
+      sp.weit = Math.max(AUSWEICH_WEIT, stufe.ab[stufe.ab.length - 1] + 2000);
+    });
     ausweich = lage;
     schleichErzwingen = true;
     if (sprache) { letzterText = ''; sagen('Weiche aus'); }
@@ -1280,7 +1349,7 @@
       var d = abstand(ll, sp.ort);
       // „Stau vor mir“ gilt nur fuer den Moment: durchfahren, weit weg oder
       // alt - dann faellt er. Andere Handsperren bleiben, bis man sie loescht.
-      if (istVorMir(sp) && (d > AUSWEICH_WEIT || Date.now() - sp.bestaetigt > AUSWEICH_HALTEN)) {
+      if (istVorMir(sp) && (d > (sp.weit || AUSWEICH_WEIT) || Date.now() - sp.bestaetigt > AUSWEICH_HALTEN)) {
         sperreStreichen(sp);
         return;
       }
@@ -1880,15 +1949,28 @@
       // einer Abweichung gern hinter dem Auto ("hinten herum"), ohne Ansage
       // zum Wenden - und nach 40 s heisst es wieder "neu berechnet".
       var richtung = (fahrmodus && kurs !== null && tempoKmh > 10) ? '&heading=' + Math.round(kurs) : '';
+      var zonenWeich = false;            // siehe nogosWeich()
       function hole(k, wo, ms, mild) {
         var eig = wo === 'eigen';
         return (eig ? Promise.resolve(EIGEN_PROFIL) : profilFremd()).then(function (p) {
           // Upload gescheitert = Ersatzprofil. Varianten damit passen nicht zum
           // Hauptweg vom eigenen Rechner (andere Wege-Regeln) - dann lieber keine.
           if (!eig && eigen && p === ERSATZPROFIL && !k.profil) return null;
-          return hol((eig ? BROUTER_EIGEN : BROUTER) + '?lonlats=' + ll +
-                     '&profile=' + (k.profil || p) + '&format=geojson&timode=2' +
-                     richtung + k.zusatz + wege + (k.nogos != null ? k.nogos : nogos), ms);
+          function frag() {
+            var zonen = k.nogos != null ? k.nogos : nogos;
+            return hol((eig ? BROUTER_EIGEN : BROUTER) + '?lonlats=' + ll +
+                       '&profile=' + (k.profil || p) + '&format=geojson&timode=2' +
+                       richtung + k.zusatz + wege + (zonenWeich ? nogosWeich(zonen) : zonen), ms);
+          }
+          var schonWeich = zonenWeich;
+          return frag().then(function (r) {
+            if (r.status !== 400 || schonWeich) return r;
+            return r.clone().text().then(function (txt) {
+              if (!/restricted area/i.test(txt)) return r;
+              zonenWeich = true;
+              return frag();
+            });
+          });
         })
           .then(function (r) {
             if (!r) return null;

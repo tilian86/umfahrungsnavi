@@ -10,12 +10,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Staufunk">
-  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=61">
+  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=62">
   <link rel="icon" type="image/png" href="icons/Icon-192.png">
   <link rel="manifest" href="manifest.json">
   <title>Staufunk</title>
-  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=61">
-  <link rel="stylesheet" href="stil.css?v=61">
+  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=62">
+  <link rel="stylesheet" href="stil.css?v=62">
 </head>
 <body>
 
@@ -91,6 +91,9 @@
 
     <div id="stoppliste" hidden></div>
     <div id="varianten" hidden></div>
+
+    <!-- Stau gedrückt: Entfernung antippen; ohne Antwort gilt nach 5 s „Hier“ -->
+    <div id="stauwo" hidden></div>
 
     <div id="fuss">
       <div id="status">Suche Standort …</div>
@@ -196,11 +199,11 @@
     <p id="s-stand"></p>
   </div>
 
-  <script src="vendor/maplibre/maplibre-gl.js?v=61"></script>
-  <script src="verkehr.js?v=61"></script>
+  <script src="vendor/maplibre/maplibre-gl.js?v=62"></script>
+  <script src="verkehr.js?v=62"></script>
   <!-- tut nichts, ausser die Adresse enthaelt ?pruefstand -->
-  <script src="pruefstand.js?v=61"></script>
-  <script src="app.js?v=61"></script>
+  <script src="pruefstand.js?v=62"></script>
+  <script src="app.js?v=62"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {
