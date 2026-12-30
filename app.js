@@ -2143,7 +2143,7 @@
     if (!f || !f.geometry || !f.geometry.coordinates) return null;
     var pr = f.properties || {};
     return {
-      marke: e.marke, zusatz: e.zusatz,
+      marke: e.marke, zusatz: e.zusatz, teuer: e.teuer,
       koord: f.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }),
       hinweise: pr.voicehints || [],
       km: parseInt(pr['track-length'] || 0, 10) / 1000,
@@ -2304,7 +2304,9 @@
         // den, den er gerade nicht wollte
         var eigene = wunschFest && !ausVerkehr && bisher && bisher.zusatz;
         kandidaten = !eigene ? kandidaten.slice(0, 1)
-          : [kandidaten[0], eigene === kandidaten[0].zusatz ? kandidaten[1] : { zusatz: eigene, marke: bisher.marke }];
+          : [kandidaten[0], bisher.teuer ? { zusatz: eigene, marke: bisher.marke, teuer: bisher.teuer,
+                                             nogos: (nogos ? nogos + '|' : '&nogos=') + bisher.teuer }
+            : eigene === kandidaten[0].zusatz ? kandidaten[1] : { zusatz: eigene, marke: bisher.marke }];
       }
       if (!nurHaupt && !radfahrt && (stadtmodusGilt(punkte) || schleichErzwingen)) {
         kandidaten.push({
@@ -2374,7 +2376,7 @@
               return null;
             }, function () { return null; });
           })
-          .then(function (g) { return g ? { geo: g, marke: k.marke, zusatz: k.zusatz, durch: k.durch } : null; })
+          .then(function (g) { return g ? { geo: g, marke: k.marke, zusatz: k.zusatz, durch: k.durch, teuer: k.teuer } : null; })
           .catch(function () {
             // Zeit abgelaufen oder kein Netz. Nur beim Hauptweg aussetzen -
             // eine verspaetete Variante ist kein Grund, den Rechner zu meiden.
@@ -2540,9 +2542,11 @@
           var liste = auswaehlen(verschiedene(roh), luft);
           gerechneteNogos = nogosRoh;
           // Selbst gewaehlten Weg wiederfinden: der ihm aehnlichste gewinnt,
-          // solange er nicht unvernuenftig viel laenger dauert
+          // solange er nicht unvernuenftig viel laenger dauert - gemessen auch
+          // daran, welche Fahrzeit er beim Antippen in Kauf genommen hat
           if (nurHaupt && wunschFest && !ausVerkehr && bisher && liste.length > 1) {
-            var vorn = rasterMenge(bisher.koord.slice(Math.max(0, lotIdx - 1))), knapp = zeit(liste[0]) * 1.3;
+            var vorn = rasterMenge(bisher.koord.slice(Math.max(0, lotIdx - 1))),
+                knapp = Math.max(zeit(liste[0]) * 1.3, zeit(bisher) * 1.1 + 1);
             var nah2 = liste.filter(function (v) { return zeit(v) <= knapp; }).map(function (v) {
               return { v: v, deckt: ueberdeckung(vorn, rasterMenge(v.koord)) };
             }).sort(function (a, b) { return b.deckt - a.deckt; })[0];
@@ -3010,6 +3014,26 @@
              km: (ganz - pos.s) / 1000, min: restMinuten(v, pos.s),
              art: { wohn: kleinRest(v, pos.s) * 1000 }, auf: Math.round((v.auf || 0) * teil) };
   }
+  // Teure Kreise auf den mittleren 60 % eines Weges, je eine halbe Minute -
+  // Anfang und Ende bleiben frei, dort gibt es oft nur die eine Strasse
+  function mitteVerteuert(v) {
+    var k = v.koord, ganz = 0, s = 0, raus = [], i;
+    for (i = 1; i < k.length; i++) ganz += abstand(k[i - 1], k[i]);
+    if (ganz < 1500) return '';
+    var schritt = Math.max(400, ganz * 0.6 / 40), naechster = ganz * 0.2;
+    var gewicht = Math.round(0.5 * MINUTE_KOSTEN / (2 * 150 * ANRECHNUNG));
+    for (i = 1; i < k.length && naechster <= ganz * 0.8; i++) {
+      var d = abstand(k[i - 1], k[i]);
+      while (d && naechster <= s + d && naechster <= ganz * 0.8) {
+        var t = (naechster - s) / d;
+        raus.push((k[i - 1][1] + (k[i][1] - k[i - 1][1]) * t).toFixed(6) + ',' +
+                  (k[i - 1][0] + (k[i][0] - k[i - 1][0]) * t).toFixed(6) + ',150,' + gewicht);
+        naechster += schritt;
+      }
+      s += d;
+    }
+    return raus.join('|');
+  }
   function routenAuswahl() {
     if (angebot) { angebotZu(); info('Deine Route bleibt'); return; }
     if (!ziel || !standort || !routePunkte.length || angekommen) return;
@@ -3030,21 +3054,43 @@
       fragen.push({ zusatz: '&alternativeidx=0&profile:vmax=' + STADT_VMAX, marke: 'Schleichweg' });
     }
     var zonen = nogoParameter(false, punkte);
+    // Hoechstens zwei, die sich von der laufenden Route und voneinander
+    // wirklich unterscheiden und nicht unvernuenftig laenger dauern
+    function sinnvolle(neue) {
+      var bisher = rasterMenge(rest.koord), jetzt = zeit(rest);
+      var andere = verschiedene(neue.filter(function (v) {
+        return ueberdeckung(rasterMenge(v.koord), bisher) <= 0.9;
+      }));
+      return (andere.length ? plausibel(andere, luft) : []).filter(function (v) {
+        return zeit(v) <= Math.min(jetzt * 1.6 + 2, jetzt + 20);
+      }).slice(0, 2);
+    }
+    // Neben einer Schnellstrasse liefert BRouter sechsmal denselben Weg
+    // (Tuebingen-Reutlingen ueber die B28, gemessen 30.12.2026). Dann das
+    // Mittelstueck der schon bekannten Wege verteuern und noch einmal fragen.
+    function nachsuchen(neue, oft) {
+      var da = sinnvolle(neue);
+      if (da.length > 1 || !oft || lauf !== angebotLauf || Date.now() < eigenPauseBis) return neue;
+      var teuer = [rest].concat(da).map(mitteVerteuert).filter(Boolean).join('|');
+      if (!teuer) return neue;
+      return wegHolen(punkte, { zusatz: '&alternativeidx=0', marke: '' },
+                      (zonen ? zonen + '|' : '&nogos=') + teuer, luft > EIGEN_NAH ? 35000 : 12000)
+        .then(function (v) {
+          if (!v) return neue;
+          v.teuer = teuer;                // damit er nach einem Abstecher wiederzufinden ist
+          return wegeMessen([v]).then(function () { return nachsuchen(neue.concat(v), oft - 1); });
+        });
+    }
     Promise.all(fragen.map(function (k) { return wegHolen(punkte, k, zonen, luft > EIGEN_NAH ? 35000 : 12000); }))
       .then(function (neue) {
         neue = neue.filter(Boolean);
         return wegeMessen([rest].concat(neue)).then(function () { return neue; });
       })
+      .then(function (neue) { return modus === 'rad' ? neue : nachsuchen(neue, 2); })
       .then(function (neue) {
         if (lauf !== angebotLauf || !ziel || angekommen) return;
         routenKnopf('');
-        var bisher = rasterMenge(rest.koord), jetzt = zeit(rest);
-        var andere = verschiedene(neue.filter(function (v) {
-          return ueberdeckung(rasterMenge(v.koord), bisher) <= 0.9;
-        }));
-        andere = (andere.length ? plausibel(andere, luft) : []).filter(function (v) {
-          return zeit(v) <= Math.min(jetzt * 1.5 + 2, jetzt + 20);
-        }).slice(0, 2);
+        var andere = sinnvolle(neue);
         if (!andere.length) { info('Kein sinnvoller anderer Weg – deine Route bleibt'); return; }
         angebot = { liste: [rest].concat(andere), bis: Date.now() + ANGEBOT_ZEIT, folgte: folgen };
         folgenSetzen(false);

@@ -11,8 +11,8 @@ die Route ab. Ohne den lässt sich am Schreibtisch nichts testen.
 **Prüfung:** `pruefung.html` fährt Blitzer, Baustellen, Sperrungen und Suche
 automatisch ab (stumm, ohne Netz, auch headless; Ergebnis in `window.pruefErgebnis`).
 Seit v63 auch die Wegwahl auf einem gedachten Netz (frei, zähfließend, Stau), das Umlenken
-unterwegs, „Andere Route“ und die Ankunft: 43 Prüfungen, knapp drei Minuten. `?nur=stauWahl`
-(oder `stauUnterwegs`, `andereRoute`, `ankunft`) fährt nur diesen Teil. Headless misst die erste
+unterwegs, „Andere Route“ und die Ankunft: 45 Prüfungen, knapp drei Minuten. `?nur=stauWahl`
+(oder `stauUnterwegs`, `andereRoute`, `nurEinWeg`, `ankunft`) fährt nur diesen Teil. Headless misst die erste
 Blitzer-Prüfung nach dem Kaltstart die Ansage oft bei 200 statt 240 m — auch mit v62.
 
 Auf dem iPhone über Safari → Teilen → „Zum Home-Bildschirm" ablegen. Dann
@@ -105,6 +105,13 @@ Server liegt es als `staufunk4` (`server/aufspielen.sh profil`, ältere Fassunge
 alte App-Stände liegen); zu brouter.de lädt die App es beim ersten Start selbst hoch.
 
 ## Änderungen
+
+**v64 (30.12.2026)** — „Andere Route“ findet auch neben einer Schnellstraße etwas:
+- Zwischen Tübingen und Reutlingen lieferte der Rechner auf sechs Fragen sechsmal die B28. Jetzt
+  verteuert die App dann das Mittelstück der bekannten Wege und fragt noch einmal (höchstens
+  zweimal): 12,9 km in 16 Minuten, dazu 19,4 km in 26 Minuten.
+- Wer eine deutlich längere Route selbst wählt und kurz von ihr abkommt, wird auf sie
+  zurückgeführt, nicht auf die schnellste.
 
 **v63 (30.12.2026)** — Hauptstrecke, wenn frei; Seitenstraßen, wenn rot:
 - **Ohne Stau die normale Strecke.** Kleine Straßen kosteten bisher nichts extra: für zwei

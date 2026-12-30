@@ -332,7 +332,8 @@
   // K ist auf dem Papier schneller als H - genau so kam Florian am 30.12.2026
   // ohne jeden Stau auf „lauter kleine Strassen“. Die Attrappe liefert dazu,
   // was der Routenrechner und die Verkehrskacheln von TomTom liefern wuerden.
-  var netz = null, stauJetzt = [], rechnerFragen = [], fahrtNr = 0;
+  // einWeg: Rechner nennt auf jede Frage denselben Weg, wie neben einer Schnellstrasse
+  var netz = null, stauJetzt = [], rechnerFragen = [], fahrtNr = 0, einWeg = false;
   var WEGE = {
     H: { min: 8, klein: 0, ecken: [[0, 0], [8000, 0]] },
     K: { min: 7.2, klein: 4000, ecken: [[0, 0], [2000, 0], [2000, 300], [6000, 300], [6000, 0], [8000, 0]] },
@@ -357,8 +358,8 @@
       netz.wege[n] = weg;
     });
   }
-  function amWeg(n, p) {               // Nummer des naechsten Punkts, -1 = nicht auf diesem Weg
-    var b = -1, bw = 80;
+  function amWeg(n, p, weit) {         // Nummer des naechsten Punkts, -1 = nicht auf diesem Weg
+    var b = -1, bw = weit || 80;
     netz.wege[n].forEach(function (q, i) {
       var d = w.Verkehr.abstand(q.p, p);
       if (d < bw) { bw = d; b = i; }
@@ -366,7 +367,7 @@
     return b;
   }
   function wegAntwort(n, p) {
-    var weg = netz.wege[n].slice(amWeg(n, p)), min = WEGE[n].min / netz.wege[n].lang;
+    var weg = netz.wege[n].slice(amWeg(n, p, 200)), min = WEGE[n].min / netz.wege[n].lang;
     var kopf = ['Longitude', 'Latitude', 'Elevation', 'Distance', 'CostPerKm', 'ElevCost', 'TurnCost',
                 'NodeCost', 'InitialCost', 'WayTags', 'NodeTags', 'Time', 'Energy'];
     var zeilen = [kopf], s0 = weg[0].s;
@@ -389,15 +390,15 @@
     var zonen = decodeURIComponent((/nogos=([^&]*)/.exec(url) || ['', ''])[1]).split('|').filter(Boolean)
       .map(function (t) { var a = t.split(',').map(Number); return { p: [a[1], a[0]], r: a[2] }; });
     rechnerFragen.push({ url: url, zonen: zonen.length, malus: /kleinmalus/.test(url), t: Date.now() });
-    var da = Object.keys(WEGE).filter(function (n) { return amWeg(n, orte[0]) >= 0; });
+    var da = Object.keys(WEGE).filter(function (n) { return amWeg(n, orte[0], 200) >= 0; });
     function trifft(n) {
-      var ab = amWeg(n, orte[0]);
+      var ab = amWeg(n, orte[0], 200);
       return zonen.filter(function (z) {
         return netz.wege[n].slice(ab).some(function (q) { return w.Verkehr.abstand(q.p, z.p) < z.r; });
       }).length;
     }
     da.sort(function (a, b) { return trifft(a) - trifft(b) || 'HKU'.indexOf(a) - 'HKU'.indexOf(b); });
-    return { inhalt: wegAntwort(da[Math.min(idx, da.length - 1)], orte[0]), ms: 60 };
+    return { inhalt: wegAntwort(da[einWeg ? 0 : Math.min(idx, da.length - 1)], orte[0]), ms: 60 };
   }
 
   // Verkehrskachel im Format von TomTom (MVT) - so laeuft auch das Lesen der
@@ -642,6 +643,28 @@
     });
   }
 
+  // Neben einer Schnellstrasse nennt der Rechner sechsmal denselben Weg
+  function nurEinWeg() {
+    einWeg = true;
+    return losfahren(FREI).then(function () { return abfahren('H', 0, 700); }).then(function () {
+      knopf('k-routen').click();
+      return bis(function () { return w._navi.angebot(); });
+    }).then(function (gut) {
+      var a = w._navi.angebot(), wege = a ? a.liste.map(function (v) { return welcher(v.koord); }) : [];
+      pruefe('Andere Route: findet auch neben einer Schnellstraße andere Wege', gut && wege[0] === 'H' &&
+             wege.slice().sort().join('') === 'HKU', wege.join(' ') || 'kein Angebot');
+      if (wege.indexOf('U') >= 0) knopf('varianten').children[wege.indexOf('U')].click();
+      return warte(600);
+    }).then(function () {
+      rechnerFragen.length = 0;
+      // 120 m neben der Strasse: es wird neu gerechnet, aber auf den gewaehlten Weg
+      return stehen(ost(nord(netz.start, 1000), 120), 30);
+    }).then(function () { return stehen(nord(netz.start, 1200), 6); }).then(function () {
+      pruefe('Nach einem Abstecher führt er zurück auf den gewählten Weg',
+             rechnerFragen.length > 0 && aktiv() === 'U', lageText() + ', Anfragen: ' + rechnerFragen.length);
+    }).then(function () { einWeg = false; }, function (e) { einWeg = false; throw e; });
+  }
+
   // Ankunft: Knopf „Beenden“, danach Ruhe
   function ankunft() {
     var fragenVorher = 0;
@@ -709,7 +732,7 @@
     gesprochen.length = 0;
     var schritte = [blitzerFest, blitzerMobil, blitzerSpaet, blitzerGegenrichtung,
                     baustelle, hindernis, baustelleGegenfahrbahn, autobahn, suche,
-                    stauWahl, stauUnterwegs, andereRoute, ankunft];
+                    stauWahl, stauUnterwegs, andereRoute, nurEinWeg, ankunft];
     var nur = (/[?&]nur=(\w+)/.exec(location.search) || [])[1];
     if (nur) schritte = schritte.filter(function (f) { return f.name === nur; });
     return schritte.reduce(function (k, f) {
