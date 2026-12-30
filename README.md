@@ -106,7 +106,8 @@ alte App-Stände liegen); zu brouter.de lädt die App es beim ersten Start selbs
 
 ## Änderungen
 
-**v64 (30.12.2026)** — „Andere Route“ findet auch neben einer Schnellstraße etwas:
+**v65 (30.12.2026)** — „Andere Route“ findet auch neben einer Schnellstraße etwas
+(v64 war dasselbe, meldete sich aber noch als v63 und lud deshalb einmal zu viel neu):
 - Zwischen Tübingen und Reutlingen lieferte der Rechner auf sechs Fragen sechsmal die B28. Jetzt
   verteuert die App dann das Mittelstück der bekannten Wege und fragt noch einmal (höchstens
   zweimal): 12,9 km in 16 Minuten, dazu 19,4 km in 26 Minuten.
