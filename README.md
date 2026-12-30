@@ -10,6 +10,10 @@ umfahren — auch durch Wohngebiete.
 die Route ab. Ohne den lässt sich am Schreibtisch nichts testen.
 **Prüfung:** `pruefung.html` fährt Blitzer, Baustellen, Sperrungen und Suche
 automatisch ab (stumm, ohne Netz, auch headless; Ergebnis in `window.pruefErgebnis`).
+Seit v63 auch die Wegwahl auf einem gedachten Netz (frei, zähfließend, Stau), das Umlenken
+unterwegs, „Andere Route“ und die Ankunft: 43 Prüfungen, knapp drei Minuten. `?nur=stauWahl`
+(oder `stauUnterwegs`, `andereRoute`, `ankunft`) fährt nur diesen Teil. Headless misst die erste
+Blitzer-Prüfung nach dem Kaltstart die Ansage oft bei 200 statt 240 m — auch mit v62.
 
 Auf dem iPhone über Safari → Teilen → „Zum Home-Bildschirm" ablegen. Dann
 startet die App echt im Vollbild, ohne Adressleiste.
@@ -23,7 +27,9 @@ startet die App echt im Vollbild, ohne Adressleiste.
   tatsächliche Überdeckung aussortiert, nicht über Länge und Dauer
 - Abbiegebanner mit Kreisverkehr- und Autobahn-Ausfahrten und „dann sofort links"
 - Blitzwarner aus OpenStreetMap, richtungsgeprüft
-- Automatische Stauumfahrung ab einstellbarem Zeitverlust
+- Automatische Stauumfahrung nach gemessenem Zeitverlust, ohne Stau die Hauptstrecke
+- „Andere Route“ während der Fahrt: bis zu drei Wege ab dem jetzigen Standort
+- Großer Knopf „Beenden“ am Ziel
 - Neuberechnung bei Abweichung, Bildschirm-Wachhalten
 
 ## Verkehrsdaten
@@ -31,7 +37,8 @@ startet die App echt im Vollbild, ohne Adressleiste.
 | Quelle | Deckt ab | Kosten |
 |---|---|---|
 | **Autobahn GmbH des Bundes** | alle deutschen Autobahnen | frei, ohne Schlüssel |
-| **TomTom Flow Segment Data** | Bundes-, Land-, Stadtstraßen | Schlüssel nötig, 20.000/Monat frei |
+| **TomTom Flow, Vektor-Kacheln** | Bundes-, Land-, Kreis-, größere Stadtstraßen | Schlüssel nötig, 200.000/Monat frei |
+| TomTom Flow Segment Data | dieselben Straßen, nur einzelne Messpunkte (Rückfall) | derselbe Schlüssel, 20.000/Monat frei |
 
 Die Autobahn-Schnittstelle ist amtlich, liefert INRIX-Daten und nennt den
 Reisezeitverlust in Minuten — genau die „Riesendinger", die im Radio kommen.
@@ -42,6 +49,17 @@ Kostenlos auf developer.tomtom.com, dann in der App unter „Mehr" eintragen.
 Wichtig ist dort *Flow*, nicht *Incidents*: Incidents meldet nur, was jemand
 gemeldet hat, Flow misst die tatsächliche Geschwindigkeit gegen die freie
 Strecke und findet damit auch Staus, die niemand meldet.
+
+Die Kacheln (seit v63) sind dieselben Daten, aus denen die Karte ihre roten und grünen Linien
+malt, nur als Zahlen. Damit wird **jeder Vorschlag lückenlos gemessen, bevor er erscheint**
+(10-km-Fahrt: 6 bis 19 Kacheln, 17 bis 75 KB, unter einer halben Sekunde; 90 bis 100 % der
+Strecke haben Daten). Vorher gab es einen Messpunkt alle 800 m, nur auf der eigenen Route und
+erst nach dem Losfahren — eine rote Ortsdurchfahrt fiel oft dazwischen. Kleine Wohnstraßen
+misst TomTom nicht; dort gilt die gerechnete Zeit.
+
+Die **TomTom Routing API** (fertige Route samt Live-Verkehr) ist geprüft und bewusst nicht
+eingebaut: Der Schlüssel könnte es, aber die Bedingungen (Stand 01.12.2026, Ziffer 2.1) nehmen
+laufende Abbiegeführung und den Einsatz im Auto ohne eigenen Vertrag aus.
 
 Google und Waze gehen nicht: Waze hat keine öffentliche Schnittstelle, und
 Googles Bedingungen verbieten es, ihre Verkehrsdaten mit fremdem Routing oder
@@ -59,6 +77,18 @@ bewusst eher zu hoch. Ob die vorgeschlagene Umfahrung genommen wird, entscheidet
 danach ein Zeitvergleich mit dem Weg durch den Stau (Fahrzeit plus Stauminuten).
 Lohnt sie nicht, sagt die App „Umfahrung lohnt sich nicht" und bleibt.
 
+**Wann kleine Straßen?** (seit v63) Verglichen wird Fahrzeit + gemessener Zeitverlust + ein
+Preis für kleine Straßen: bei freier Fahrt eine Minute je Kilometer, mit wachsendem Zeitverlust
+gleitend weniger, ab 3 Minuten nur noch eine halbe (`KLEIN_PREIS…` in `app.js`). Also kein
+An/Aus: frei → Hauptstrecke, rot → Seitenstraßen, sobald sie wirklich Zeit sparen. Dasselbe
+steckt im Profil (`kleinmalus`: 2 normal, 1 bei Stau, 0 für den Schleichweg).
+
+Eine Umfahrung wird gesucht ab einem Achtel der Fahrzeit, mindestens 2, höchstens 5 Minuten
+(`grenzMinuten`); wer unter „Mehr“ selbst eine Zahl einstellt, bekommt genau die. Unterwegs wird
+alle 2 Minuten gemessen. Gewechselt wird nur, wenn der neue Weg mindestens 1,5 Minuten und 8 %
+der Restzeit spart (`umstiegsGewinn`), damit die Route nicht pendelt. Eine selbst gewählte Route
+bleibt, außer dort entsteht ein neuer, deutlicher Stau.
+
 Eine automatische Sperre hält, bis ihre eigene Stelle wieder frei gemessen ist
 und seit 10 Minuten keine Meldung sie bestätigt hat (ohne Verkehrsdaten 30
 Minuten). Wegen Verkehr wird höchstens alle 2 Minuten neu gerechnet — in beide
@@ -69,11 +99,33 @@ einer Tübinger Innenstadtstrecke mit gesperrter Hauptachse: **6,03 km mit 40 %
 kleinen Straßen statt 7,58 km mit 11 %.** Er taucht also wirklich ins
 Wohngebiet ab.
 
-`profil/umfahrung.brf` ist BRouters `car-fast` mit drei zusätzlichen
-Stellschrauben (`wohntempo`, `nebentempo`, `schleichfaktor`). Die App lädt es
-beim ersten Start selbst zu BRouter hoch und merkt sich die Kennung.
+`profil/umfahrung.brf` ist BRouters `car-fast` mit vier zusätzlichen
+Stellschrauben (`wohntempo`, `nebentempo`, `kleinmalus`, `schleichfaktor`). Auf dem eigenen
+Server liegt es als `staufunk4` (`server/aufspielen.sh profil`, ältere Fassungen bleiben für
+alte App-Stände liegen); zu brouter.de lädt die App es beim ersten Start selbst hoch.
 
 ## Änderungen
+
+**v63 (30.12.2026)** — Hauptstrecke, wenn frei; Seitenstraßen, wenn rot:
+- **Ohne Stau die normale Strecke.** Kleine Straßen kosteten bisher nichts extra: für zwei
+  Sekunden Gewinn ging es durch Wohnstraßen, und die Vorschläge wurden nach gerundeten Minuten
+  sortiert. Gemessen auf 13 Strecken zwischen Ortsmitten um Tübingen und Reutlingen, freie Fahrt:
+
+  | | km | Minuten | km kleine Straßen | davon unterwegs, nicht an Start/Ziel |
+  |---|---|---|---|---|
+  | v62 | 193,9 | 269,8 | 9,4 | 2,3 |
+  | v63 | 194,5 | 270,0 | 5,6 | 0,3 |
+
+  Beispiel Tübingen–Mössingen: 15,0 km mit 1,5 km kleinen Straßen → 15,0 km mit 0,6 km.
+- **Mit Stau weiter mitten durch.** Dieselben Strecken mit 6, 12 und 20 Minuten Stau auf der
+  Hauptstrecke durchgerechnet: Fahrzeit fast wie vorher (+0,9 %), aber nur halb so viele kleine Straßen.
+- **Verkehr zuerst messen:** alle Vorschläge vor dem ersten Bild, lückenlos aus den
+  Verkehrs-Kacheln, danach alle 2 Minuten. Die Fahrzeit auf den Kacheln enthält den Stau.
+- **„Andere Route“** während der Fahrt: bis zu drei wirklich verschiedene Wege ab hier. Die
+  laufende Route bleibt samt Ansagen, bis du eine andere antippst.
+- **„Beenden“** groß am Ziel: Ansagen, Verkehr, Standort, Wachhalten und Uhr aus. Nach der
+  Ankunft keine Ansage und keine Neuberechnung mehr, auch nicht bei der Parkplatzsuche.
+- Querformat: Abbiegetafel und Knöpfe überdecken sich nicht mehr.
 
 **v62 (27.12.2026)** — Wo beginnt der Stau?
 - „Stau“ fragt kurz nach: Hier, 1 km, 2 km oder 5 km voraus. Ohne Antwort gilt nach 5 Sekunden „Hier“;

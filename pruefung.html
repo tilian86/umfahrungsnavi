@@ -43,6 +43,7 @@
  *   untergeschobene Liste.
  * - Je Fahrt eine frische Breite: die gesagt-Marken halten 10 Minuten
  *   (Baustellen 30), am selben Ort kaeme keine zweite Ansage.
+ * - ?nur=stauWahl laesst nur die Pruefungen laufen, deren Name passt.
  */
 (function () {
   'use strict';
@@ -67,7 +68,8 @@
 
   // Einstellungen, die die Pruefung braucht. Der Rahmen teilt sich den
   // Speicher mit der echten App - deshalb hinterher zuruecksetzen.
-  var GEMERKT = ['un-sprache', 'un-blitzer', 'un-modus'], vorher = {};
+  var GEMERKT = ['un-sprache', 'un-blitzer', 'un-modus', 'un-verkehr', 'un-verkehrkarte', 'un-schwelle',
+                 'un-feldwege', 'un-schotter', 'un-stadt', 'un-fahrt', 'un-ziele'], vorher = {};
   GEMERKT.forEach(function (k) { try { vorher[k] = localStorage.getItem(k); } catch (e) {} });
   function zuruecksetzen() {
     GEMERKT.forEach(function (k) {
@@ -79,6 +81,11 @@
     localStorage.setItem('un-sprache', '1');
     localStorage.setItem('un-blitzer', '1');
     localStorage.setItem('un-modus', 'auto');
+    localStorage.setItem('un-verkehr', '1');
+    localStorage.setItem('un-verkehrkarte', '0');      // Farben auf der Karte braucht die Pruefung nicht
+    ['un-schwelle', 'un-feldwege', 'un-schotter', 'un-stadt', 'un-fahrt'].forEach(function (k) {
+      localStorage.removeItem(k);                      // Werkseinstellung
+    });
   } catch (e) {}
 
   /* ------------------------------------------- Nachgestellte Antworten */
@@ -91,7 +98,8 @@
       for (var i = 0; i < attrappen.length; i++) {
         if (!attrappen[i].muster.test(u)) continue;
         var a = attrappen[i].antwort(u);
-        var koerper = typeof a.inhalt === 'string' ? a.inhalt : JSON.stringify(a.inhalt);
+        var koerper = typeof a.inhalt === 'string' || a.inhalt instanceof Uint8Array
+          ? a.inhalt : JSON.stringify(a.inhalt);
         return warte(a.ms || 0).then(function () {
           return new w.Response(koerper, { status: 200 });
         });
@@ -316,6 +324,361 @@
     });
   }
 
+  /* --------------------------------- Nachgestelltes Strassennetz (v63) */
+  // Drei Wege nach Norden, die ersten und die letzten 2 km sind gemeinsam:
+  //   H  Hauptstrasse geradeaus                8,0 km   8,0 min
+  //   K  schmale Strassen gleich daneben       8,6 km   7,2 min, davon 4 km klein
+  //   U  weiter Bogen auf Kreisstrassen       11,0 km  11,0 min
+  // K ist auf dem Papier schneller als H - genau so kam Florian am 30.12.2026
+  // ohne jeden Stau auf „lauter kleine Strassen“. Die Attrappe liefert dazu,
+  // was der Routenrechner und die Verkehrskacheln von TomTom liefern wuerden.
+  var netz = null, stauJetzt = [], rechnerFragen = [], fahrtNr = 0;
+  var WEGE = {
+    H: { min: 8, klein: 0, ecken: [[0, 0], [8000, 0]] },
+    K: { min: 7.2, klein: 4000, ecken: [[0, 0], [2000, 0], [2000, 300], [6000, 300], [6000, 0], [8000, 0]] },
+    U: { min: 11, klein: 0, ecken: [[0, 0], [2000, 0], [2000, -1500], [6000, -1500], [6000, 0], [8000, 0]] }
+  };
+  function netzBauen(s) {
+    netz = { start: s, ziel: nord(s, 8000), wege: {} };
+    Object.keys(WEGE).forEach(function (n) {
+      var e = WEGE[n].ecken, weg = [], lang = 0;
+      for (var i = 1; i < e.length; i++) {
+        var dn = e[i][0] - e[i - 1][0], de = e[i][1] - e[i - 1][1], l = Math.sqrt(dn * dn + de * de);
+        for (var m = i > 1 ? 50 : 0; m <= l; m += 50) {
+          weg.push({ n: e[i - 1][0] + dn * m / l, o: e[i - 1][1] + de * m / l, s: lang + m });
+        }
+        lang += l;
+      }
+      weg.forEach(function (q) {
+        q.p = ost(nord(s, q.n), q.o);
+        q.klein = !!WEGE[n].klein && q.n >= 2000 && q.n < 6000 && q.o > 0;
+      });
+      weg.lang = lang;
+      netz.wege[n] = weg;
+    });
+  }
+  function amWeg(n, p) {               // Nummer des naechsten Punkts, -1 = nicht auf diesem Weg
+    var b = -1, bw = 80;
+    netz.wege[n].forEach(function (q, i) {
+      var d = w.Verkehr.abstand(q.p, p);
+      if (d < bw) { bw = d; b = i; }
+    });
+    return b;
+  }
+  function wegAntwort(n, p) {
+    var weg = netz.wege[n].slice(amWeg(n, p)), min = WEGE[n].min / netz.wege[n].lang;
+    var kopf = ['Longitude', 'Latitude', 'Elevation', 'Distance', 'CostPerKm', 'ElevCost', 'TurnCost',
+                'NodeCost', 'InitialCost', 'WayTags', 'NodeTags', 'Time', 'Energy'];
+    var zeilen = [kopf], s0 = weg[0].s;
+    for (var i = 1; i < weg.length; i++) {
+      zeilen.push([String(Math.round(weg[i].p[1] * 1e6)), String(Math.round(weg[i].p[0] * 1e6)), '400',
+                   String(Math.round(weg[i].s - weg[i - 1].s)), '1000', '0', '0', '0', '0',
+                   weg[i].klein ? 'highway=residential' : 'highway=primary', '',
+                   String(Math.round((weg[i].s - s0) * min * 60)), '0']);
+    }
+    return { type: 'FeatureCollection', features: [{ type: 'Feature',
+      properties: { 'track-length': String(Math.round(netz.wege[n].lang - s0)),
+                    'total-time': String(Math.round((netz.wege[n].lang - s0) * min * 60)),
+                    'filtered ascend': '0', voicehints: [], messages: zeilen },
+      geometry: { type: 'LineString', coordinates: weg.map(function (q) { return [q.p[1], q.p[0], 400]; }) } }] };
+  }
+  function rechner(url) {
+    var orte = decodeURIComponent(/lonlats=([^&]*)/.exec(url)[1]).split('|').map(function (t) {
+      var a = t.split(','); return [+a[1], +a[0]]; });
+    var idx = +(/alternativeidx=(\d)/.exec(url) || [0, 0])[1];
+    var zonen = decodeURIComponent((/nogos=([^&]*)/.exec(url) || ['', ''])[1]).split('|').filter(Boolean)
+      .map(function (t) { var a = t.split(',').map(Number); return { p: [a[1], a[0]], r: a[2] }; });
+    rechnerFragen.push({ url: url, zonen: zonen.length, malus: /kleinmalus/.test(url), t: Date.now() });
+    var da = Object.keys(WEGE).filter(function (n) { return amWeg(n, orte[0]) >= 0; });
+    function trifft(n) {
+      var ab = amWeg(n, orte[0]);
+      return zonen.filter(function (z) {
+        return netz.wege[n].slice(ab).some(function (q) { return w.Verkehr.abstand(q.p, z.p) < z.r; });
+      }).length;
+    }
+    da.sort(function (a, b) { return trifft(a) - trifft(b) || 'HKU'.indexOf(a) - 'HKU'.indexOf(b); });
+    return { inhalt: wegAntwort(da[Math.min(idx, da.length - 1)], orte[0]), ms: 60 };
+  }
+
+  // Verkehrskachel im Format von TomTom (MVT) - so laeuft auch das Lesen der
+  // Kacheln durch die Pruefung. stauJetzt: { weg, von, bis, stufe, tempo,
+  // gegen } in Metern; gegen = nur die Gegenfahrbahn steht.
+  function zahlB(n) { var r = []; while (n > 127) { r.push(n % 128 | 128); n = Math.floor(n / 128); } r.push(n); return r; }
+  function zickB(n) { return zahlB(n < 0 ? -n * 2 - 1 : n * 2); }
+  function stueckB(nr, b) { return zahlB(nr * 8 + 2).concat(zahlB(b.length), b); }
+  function textB(t) { return t.split('').map(function (c) { return c.charCodeAt(0); }); }
+  function kommaB(x) { return Array.prototype.slice.call(new Uint8Array(new Float64Array([x]).buffer)); }
+  function kachel(url) {
+    var t = /flow\/(relative|absolute)\/(\d+)\/(\d+)\/(\d+)\.pbf/.exec(url);
+    var art = t[1], n = Math.pow(2, +t[2]), tx = +t[3], ty = +t[4];
+    function ort(p) {
+      var b = p[0] * Math.PI / 180;
+      return [Math.round(((p[1] + 180) / 360 * n - tx) * 4096),
+              Math.round(((1 - Math.log(Math.tan(b) + 1 / Math.cos(b)) / Math.PI) / 2 * n - ty) * 4096)];
+    }
+    var werte = [], formen = [];
+    function linie(punkte, stufe, tempo) {
+      werte.push(art === 'relative' ? stufe : tempo);
+      var g = [9], x = 0, y = 0;
+      punkte.map(ort).forEach(function (q, i) {
+        if (i === 1) g = g.concat(zahlB((punkte.length - 1) * 8 + 2));
+        g = g.concat(zickB(q[0] - x), zickB(q[1] - y));
+        x = q[0]; y = q[1];
+      });
+      formen.push(stueckB(2, stueckB(2, [1].concat(zahlB(werte.length), [0, 0])).concat([24, 2], stueckB(4, g))));
+    }
+    if (netz) Object.keys(netz.wege).forEach(function (name) {
+      var weg = netz.wege[name];
+      [false, true].forEach(function (gegen) {
+        function lageBei(q) {
+          return stauJetzt.filter(function (l) {
+            return l.weg === name && !!l.gegen === gegen && q.n >= l.von && q.n < l.bis && (name === 'H' || q.o);
+          })[0] || null;
+        }
+        for (var i = 0; i < weg.length - 1;) {
+          var l = lageBei(weg[i]), j = i + 1;
+          while (j < weg.length - 1 && lageBei(weg[j]) === l) j++;
+          // Gemeinsame Stuecke zeichnet nur die Hauptstrasse
+          var teil = weg.slice(i, j + 1).map(function (q) { return q.p; });
+          if (name === 'H' || l || weg[i].o) linie(gegen ? teil.reverse() : teil, l ? l.stufe : 1, l ? l.tempo : 60);
+          i = j;
+        }
+      });
+    });
+    var schicht = stueckB(1, textB('Traffic flow'));
+    formen.forEach(function (f) { schicht = schicht.concat(f); });
+    schicht = schicht.concat(stueckB(3, textB('traffic_road_coverage')), stueckB(3, textB('traffic_level')),
+                             stueckB(4, stueckB(1, textB('one_side'))));
+    werte.forEach(function (x) { schicht = schicht.concat(stueckB(4, [25].concat(kommaB(x)))); });
+    schicht = schicht.concat([40], zahlB(4096), [120, 2]);
+    return { inhalt: new Uint8Array(stueckB(3, schicht)), ms: 40 };
+  }
+  // H zieht sich um rund 0,8 / 2,7 Minuten, oder nichts geht mehr
+  var FREI = [], WENIG = [{ weg: 'H', von: 3000, bis: 4000, stufe: 0.5, tempo: 30 }],
+      ZAEH = [{ weg: 'H', von: 3000, bis: 4500, stufe: 0.33, tempo: 20 }],
+      DICHT = [{ weg: 'H', von: 2500, bis: 5000, stufe: 0.12, tempo: 7 },
+               { weg: 'K', von: 2500, bis: 5000, stufe: 0.15, tempo: 6 }],
+      GEGEN = [{ weg: 'H', von: 2500, bis: 5000, stufe: 0.12, tempo: 7, gegen: true }];
+
+  function netzAn() {
+    if (netzAn.da) return;
+    netzAn.da = true;
+    attrappen.unshift(
+      { muster: /brouter\?lonlats/, antwort: rechner },
+      { muster: /flow\/(relative|absolute)\//, antwort: kachel },
+      { muster: /project-osrm|openstreetmap\.de\/routed|overpass|nominatim|photon/, antwort: function () { return { inhalt: {} }; } },
+      { muster: /autobahn\.de/, antwort: function () { return { inhalt: { closure: [], roadworks: [], warning: [] } }; } },
+      { muster: /mobidata-bw/, antwort: function () { return { inhalt: '<r></r>' }; } });
+  }
+  function bis(was, ms) {
+    var ende = Date.now() + (ms || 8000);
+    return new Promise(function (ok) {
+      (function schau() {
+        var gut = false;
+        try { gut = !!was(); } catch (e) {}
+        if (gut || Date.now() > ende) return ok(gut);
+        setTimeout(schau, 100);
+      })();
+    });
+  }
+  // Auf welchem der drei Wege fuehrt die App gerade?
+  function welcher(koord) {
+    if (!koord || koord.length < 2) return '-';
+    var raus = '-';
+    ['K', 'U', 'H'].some(function (n) {
+      var eigen = koord.filter(function (p) {
+        var i = amWeg(n, p);
+        return i >= 0 && netz.wege[n][i].n > 2300 && netz.wege[n][i].n < 5700;
+      }).length;
+      if (eigen > 5) raus = n;
+      return eigen > 5;
+    });
+    return raus;
+  }
+  function aktiv() { return welcher(w._navi.route()); }
+  function knopf(id) { return w.document.getElementById(id); }
+  function stehen(p, mal) {
+    var k = Promise.resolve();
+    for (var i = 0; i < (mal || 4); i++) k = k.then(function () { w.pruefSetzen(p[0], p[1], 0); return warte(250); });
+    return k;
+  }
+  // Neue Fahrt durchs nachgestellte Netz, jede an einem eigenen Ort
+  function losfahren(lage) {
+    netzAn();
+    fahrtNr++;
+    if (w._navi.zustand().zielDa) knopf('s-ende').click();
+    stauJetzt = lage || FREI;
+    rechnerFragen.length = 0;
+    netzBauen([48.05 + fahrtNr * 0.11, 9.45]);
+    return stehen(netz.start).then(function () {
+      gesprochen.length = 0;
+      w._navi.zielSetzen(netz.ziel[0], netz.ziel[1], 'Prüfziel');
+      return bis(function () { return aktiv() !== '-'; });
+    }).then(function () { return warte(600); });
+  }
+  // Faehrt den Weg `n` von `von` bis `bis_` (Meter nach Norden) ab
+  function abfahren(n, von, bis_, unterwegs) {
+    var punkte = netz.wege[n].filter(function (q, i) { return i % 2 === 0 && q.n >= von && q.n <= bis_; });
+    return punkte.reduce(function (k, q) {
+      return k.then(function () {
+        w.pruefSetzen(q.p[0], q.p[1], 0);
+        if (unterwegs) unterwegs(q);
+        return warte(450);
+      });
+    }, Promise.resolve());
+  }
+  function lageText() {
+    var v = w._navi.varianten().map(function (x) {
+      return welcher(x.koord) + ' ' + x.min.toFixed(1) + ' min, ' + (x.art.wohn / 1000).toFixed(1) + ' km klein';
+    });
+    return 'gefahren wird ' + aktiv() + '; Vorschläge: ' + v.join(' | ') + '; Status: ' + knopf('status').textContent;
+  }
+
+  // Ohne Stau die Hauptstrasse, mit Stau so viel Umweg wie noetig
+  function stauWahl() {
+    return losfahren(FREI).then(function () {
+      pruefe('Freie Fahrt: Hauptstraße, auch wenn kleine Straßen auf dem Papier schneller sind',
+             aktiv() === 'H', lageText());
+      pruefe('Freie Fahrt: Zuschlag für kleine Straßen aus dem Profil gilt',
+             rechnerFragen.length > 0 && rechnerFragen.every(function (f) { return !f.zonen && !f.malus; }),
+             rechnerFragen.length + ' Anfragen');
+      return losfahren(WENIG);
+    }).then(function () {
+      pruefe('Eine Minute zäh: trotzdem Hauptstraße', aktiv() === 'H', lageText());
+      return losfahren(ZAEH);
+    }).then(function () {
+      pruefe('Knapp drei Minuten zäh, nirgends gemeldet: Seitenstraßen', aktiv() === 'K', lageText());
+      return losfahren(DICHT);
+    }).then(function () {
+      pruefe('Haupt- und Seitenstraße dicht: weiter Bogen', aktiv() === 'U', lageText());
+      pruefe('Im Stau rechnet die zweite Runde mit milderem Zuschlag', rechnerFragen.some(function (f) {
+        return f.zonen > 3 && f.malus; }), rechnerFragen.map(function (f) { return f.zonen + (f.malus ? 'm' : ''); }).join(' '));
+      return losfahren(GEGEN);
+    }).then(function () {
+      pruefe('Stau nur auf der Gegenfahrbahn: Hauptstraße', aktiv() === 'H', lageText());
+    });
+  }
+
+  // Unterwegs wird es rot: genau einmal umsteigen, danach Ruhe
+  function stauUnterwegs() {
+    var wechsel = 0, zuletzt = '', gesagtes = [];    // K bringt hier nach Zuschlag gut zwei Minuten
+    function mitzaehlen() {
+      var a = aktiv();
+      if (a !== '-' && a !== zuletzt) { if (zuletzt) wechsel++; zuletzt = a; }
+      while (gesprochen.length) gesagtes.push(gesprochen.shift());
+    }
+    return losfahren(FREI).then(function () {
+      mitzaehlen();
+      return abfahren('H', 0, 600, mitzaehlen);
+    }).then(function () {
+      stauJetzt = [{ weg: 'H', von: 3000, bis: 4500, stufe: 0.25, tempo: 15 }];      // 4 Minuten
+      w._navi.verkehrPruefen(true);
+      return bis(function () { mitzaehlen(); return aktiv() === 'K'; }, 9000);
+    }).then(function (gut) {
+      pruefe('Unterwegs wird es rot: die App weicht aus', gut, lageText() + '\n' + gesagtes.join('\n'));
+      return warte(2500);
+    }).then(function () {
+      mitzaehlen();
+      pruefe('… und sagt, was es bringt', gesagtes.some(function (t) { return /Neue Route, .* schneller/.test(t); }),
+             gesagtes.join('\n') || '(nichts gesagt)');
+      // Ein bisschen mehr, ein bisschen weniger Stau: kein Hin und Her
+      return abfahren('H', 700, 1100, mitzaehlen);
+    }).then(function () {
+      stauJetzt = [{ weg: 'H', von: 3000, bis: 4300, stufe: 0.28, tempo: 17 }];
+      w._navi.verkehrPruefen(true);
+      return warte(1800);
+    }).then(function () {
+      mitzaehlen();
+      stauJetzt = [{ weg: 'H', von: 3000, bis: 4600, stufe: 0.22, tempo: 13 }];
+      w._navi.verkehrPruefen(true);
+      return abfahren('H', 1200, 1800, mitzaehlen);
+    }).then(function () { return abfahren('K', 2000, 3000, mitzaehlen); }).then(function () {
+      mitzaehlen();
+      pruefe('Danach bleibt sie dabei (ein Wechsel, kein Hin und Her)', wechsel === 1 && aktiv() === 'K',
+             wechsel + ' Wechsel, ' + lageText());
+    });
+  }
+
+  // „Andere Route“: Auswahl unterwegs, abbrechen, nehmen, dabei bleiben
+  function andereRoute() {
+    function kacheln() { return knopf('varianten').hidden ? 0 : knopf('varianten').children.length; }
+    var vorher = 0;
+    return losfahren(FREI).then(function () { return abfahren('H', 0, 700); }).then(function () {
+      vorher = w._navi.varianten().length;
+      knopf('k-routen').click();
+      return bis(function () { return w._navi.angebot(); });
+    }).then(function (gut) {
+      var a = w._navi.angebot(), wege = a ? a.liste.map(function (v) { return welcher(v.koord); }) : [];
+      pruefe('Andere Route: drei verschiedene Wege, der jetzige zuerst', gut && kacheln() === 3 &&
+             wege[0] === 'H' && wege.slice().sort().join('') === 'HKU', wege.join(' ') + ', Kacheln: ' + kacheln());
+      pruefe('Andere Route: jeder Weg beginnt am jetzigen Ort', gut && a.liste.every(function (v) {
+        return w.Verkehr.abstand(v.koord[0], w._navi.standort()) < 100; }), 'Beginn weiter weg');
+      pruefe('Während der Auswahl läuft die alte Route weiter', aktiv() === 'H', lageText());
+      knopf('k-routen').click();                    // zurueck, ohne zu waehlen
+      return warte(400);
+    }).then(function () {
+      pruefe('Zurück ohne Wahl ändert nichts', !w._navi.angebot() && aktiv() === 'H' &&
+             w._navi.varianten().length === vorher && !/antippen/.test(knopf('status').textContent), lageText());
+      return abfahren('H', 800, 1000);
+    }).then(function () {
+      knopf('k-routen').click();
+      return bis(function () { return w._navi.angebot(); });
+    }).then(function () {
+      var a = w._navi.angebot(), nr = a ? a.liste.map(function (v) { return welcher(v.koord); }).indexOf('U') : -1;
+      if (nr >= 0) knopf('varianten').children[nr].click();
+      return warte(600);
+    }).then(function () {
+      pruefe('Antippen wechselt sofort auf den gewählten Weg', aktiv() === 'U' && !w._navi.angebot(), lageText());
+      stauJetzt = WENIG;
+      w._navi.verkehrPruefen(true);
+      return abfahren('H', 1100, 1700);
+    }).then(function () {
+      pruefe('Die Automatik wirft die eigene Wahl nicht um', aktiv() === 'U', lageText());
+      stauJetzt = [{ weg: 'U', von: 2500, bis: 5500, stufe: 0.1, tempo: 5 }];
+      w._navi.verkehrPruefen(true);
+      return bis(function () { return aktiv() !== 'U'; }, 9000);
+    }).then(function (gut) {
+      pruefe('… außer dort entsteht ein deutlicher Stau', gut && aktiv() === 'H', lageText());
+    });
+  }
+
+  // Ankunft: Knopf „Beenden“, danach Ruhe
+  function ankunft() {
+    var fragenVorher = 0;
+    return losfahren(FREI).then(function () {
+      pruefe('Unterwegs kein Knopf „Beenden“', knopf('k-ende').hidden, 'Knopf ist sichtbar');
+      return stehen(nord(netz.ziel, -700), 5);
+    }).then(function () { return abfahren('H', 7400, 8000); }).then(function () {
+      return bis(function () { return w._navi.zustand().angekommen; }, 3000);
+    }).then(function (da) {
+      var k = knopf('k-ende'), r = k.getBoundingClientRect();
+      pruefe('Am Ziel: großer Knopf „Beenden“', da && !k.hidden && r.height >= 56 && r.width >= 200,
+             'angekommen: ' + da + ', Knopf ' + Math.round(r.width) + ' × ' + Math.round(r.height));
+      pruefe('Am Ziel wird „Ziel erreicht“ gesagt', gesprochen.indexOf('Ziel erreicht') >= 0, gesprochen.join('\n'));
+      gesprochen.length = 0;
+      fragenVorher = rechnerFragen.length;
+      stauJetzt = DICHT;
+      w._navi.verkehrPruefen(true);
+      // Parkplatzsuche: 300 m weiter und zurueck
+      var hin = [0, 60, 120, 180, 240, 300, 240, 180, 120];
+      return hin.reduce(function (k2, m) {
+        return k2.then(function () { var p = ost(netz.ziel, m); w.pruefSetzen(p[0], p[1], 90); return warte(400); });
+      }, Promise.resolve());
+    }).then(function () {
+      pruefe('Parkplatzsuche: keine Ansage, keine Neuberechnung, Fahrt nicht von selbst beendet',
+             !gesprochen.length && rechnerFragen.length === fragenVorher && w._navi.zustand().zielDa,
+             gesprochen.join('\n') + ' Anfragen: ' + (rechnerFragen.length - fragenVorher));
+      w.pruefSetzen(netz.ziel[0], netz.ziel[1], 0);
+      knopf('k-ende').click();
+      return warte(500);
+    }).then(function () {
+      var z = w._navi.zustand();
+      pruefe('Beenden: kein Ziel, keine Route, Knopf weg', !z.zielDa && !w._navi.route().length &&
+             knopf('k-ende').hidden && !localStorage.getItem('un-fahrt'), JSON.stringify(z));
+      pruefe('Beenden: Standort und Wachhalten aus', z.ruhe && !z.gps, JSON.stringify(z));
+    });
+  }
+
   /* ---------------------------------------------------------------- Ablauf */
   function bereit() {
     return new Promise(function (ok, nein) {
@@ -345,7 +708,10 @@
   }).then(function () {
     gesprochen.length = 0;
     var schritte = [blitzerFest, blitzerMobil, blitzerSpaet, blitzerGegenrichtung,
-                    baustelle, hindernis, baustelleGegenfahrbahn, autobahn, suche];
+                    baustelle, hindernis, baustelleGegenfahrbahn, autobahn, suche,
+                    stauWahl, stauUnterwegs, andereRoute, ankunft];
+    var nur = (/[?&]nur=(\w+)/.exec(location.search) || [])[1];
+    if (nur) schritte = schritte.filter(function (f) { return f.name === nur; });
     return schritte.reduce(function (k, f) {
       return k.then(f).catch(function (e) { pruefe(f.name + ' lief nicht durch', false, String(e && e.stack || e)); });
     }, Promise.resolve());

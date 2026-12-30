@@ -4,7 +4,7 @@
 #   server/aufspielen.sh profil   – profil/umfahrung.brf als profiles2/<EIGEN_PROFIL>.brf ablegen
 #   server/aufspielen.sh alles    – zusätzlich Dienst, Caddy-Seite, Karten- und Blitzer-Skript und cron
 #
-# Das Profil trägt den Namen aus app.js (EIGEN_PROFIL, z. B. staufunk3). Bei jeder
+# Das Profil trägt den Namen aus app.js (EIGEN_PROFIL, z. B. staufunk4). Bei jeder
 # Änderung an umfahrung.brf dort UND bei PROFIL_VERSION hochzählen, dann "profil"
 # aufspielen und erst danach die App ausrollen – BRouter liest ein Profil unter
 # gleichem Namen nicht sicher neu ein, und alte App-Fassungen brauchen das alte noch.

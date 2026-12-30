@@ -56,6 +56,12 @@ assign nebentempo = 50 # %nebentempo% | Rechentempo Nebenstrassen (km/h) | numbe
 assign feldwege_frei = false # %feldwege_frei% | Auch Wirtschaftswege (Agrar frei) | boolean
 assign schotter_ok   = false # %schotter_ok% | Gute Schotterwege mitplanen | boolean
 
+# Aufschlag auf kleine Strassen (Kosten je Meter), ohne die Fahrzeit zu
+# aendern: 2 = rund eine Minute je Kilometer. Ohne ihn bog die Route schon
+# fuer zwei Sekunden Gewinn in Wohnstrassen und schmale Ortsverbindungen ab.
+# app.js setzt bei Stau 1 und fuer den Schleichweg 0 (siehe kleinMalus).
+assign kleinmalus = 2 # %kleinmalus% | Aufschlag kleine Strassen (Kosten je Meter) | number
+
 assign schleichfaktor = 1.0 # %schleichfaktor% | Schleichweg-Bereitschaft (1.0 = legal) | number
 # --------------------------------------------------------------------------
 assign recup_efficiency = 0.7    # %recup_efficiency% | (ratio) | number
@@ -287,11 +293,15 @@ assign town_penalty
      switch estimated_town_class=5  14
      switch estimated_town_class=6  16 99 0
 
+assign kleinaufschlag =
+  if or highway=living_street|residential|unclassified|service or living_street=yes highway=track|road then kleinmalus else 0
+
 assign costfactor =
   if ( equal maxspeed 0 ) then 10000
   else if is_avoided_toll_road then 10000
   else if is_avoided_motorway then 10
   else min 9999
+  add kleinaufschlag
   add town_penalty
   add no_forest_penalty
   add no_river_penalty

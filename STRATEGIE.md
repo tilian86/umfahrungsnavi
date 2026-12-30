@@ -95,6 +95,13 @@ ist kein Puffer für Spielereien: die Abfrage gehört an die Route gekoppelt und
 nicht an einen festen Takt. Die Verkehrs-Kacheln zum bloßen *Anzeigen* haben
 ein eigenes, viel größeres Kontingent (200.000/Monat).
 
+**Nachtrag 30.12.2026 (v63):** Gemessen wird jetzt aus genau diesen Kacheln (Vektor statt
+Bild), alle 2 Minuten und für alle Vorschläge zugleich: rund 3 bis 10 Abrufe je Fahrminute aus dem
+großen Topf. Flow Segment Data ist nur noch Rückfall. Genau genommen schließt TomTom für den
+freien Schlüssel den Einsatz zur laufenden Navigation im Auto aus (Bedingungen Ziffer 2.1);
+das betraf auch schon die alte Abfrage. Deshalb sparsam bleiben und nichts darauf aufbauen,
+was ohne TomTom nicht mehr fährt.
+
 ---
 
 ## 4. Die Umfahrung: BRouters `nogos`

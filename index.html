@@ -10,12 +10,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Staufunk">
-  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=62">
+  <link rel="apple-touch-icon" href="icons/Icon-180.png?v=63">
   <link rel="icon" type="image/png" href="icons/Icon-192.png">
   <link rel="manifest" href="manifest.json">
   <title>Staufunk</title>
-  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=62">
-  <link rel="stylesheet" href="stil.css?v=62">
+  <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css?v=63">
+  <link rel="stylesheet" href="stil.css?v=63">
 </head>
 <body>
 
@@ -95,9 +95,13 @@
     <!-- Stau gedrückt: Entfernung antippen; ohne Antwort gilt nach 5 s „Hier“ -->
     <div id="stauwo" hidden></div>
 
+    <!-- Am Ziel: ein großer Knopf, der die Fahrt sauber abschließt -->
+    <button id="k-ende" hidden>Beenden</button>
+
     <div id="fuss">
       <div id="status">Suche Standort …</div>
       <div id="knoepfe">
+        <button id="k-routen" title="Andere Wege zum selben Ziel zeigen">Andere<br>Route</button>
         <button id="k-stau">Stau<span class="lang"> umfahren</span></button>
         <button id="k-mehr" title="Einstellungen" aria-label="Einstellungen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
       </div>
@@ -160,8 +164,9 @@
     <label class="feld">
       Ab wie viel Zeitverlust umfahren?
       <select id="s-schwelle">
+        <option value="0" selected>automatisch – je nach Länge der Fahrt</option>
         <option value="3">ab 3 Minuten – sehr aggressiv</option>
-        <option value="5" selected>ab 5 Minuten – aggressiv</option>
+        <option value="5">ab 5 Minuten – aggressiv</option>
         <option value="10">ab 10 Minuten – gelassen</option>
         <option value="15">ab 15 Minuten – nur bei dicken Brocken</option>
       </select>
@@ -199,11 +204,11 @@
     <p id="s-stand"></p>
   </div>
 
-  <script src="vendor/maplibre/maplibre-gl.js?v=62"></script>
-  <script src="verkehr.js?v=62"></script>
+  <script src="vendor/maplibre/maplibre-gl.js?v=63"></script>
+  <script src="verkehr.js?v=63"></script>
   <!-- tut nichts, ausser die Adresse enthaelt ?pruefstand -->
-  <script src="pruefstand.js?v=62"></script>
-  <script src="app.js?v=62"></script>
+  <script src="pruefstand.js?v=63"></script>
+  <script src="app.js?v=63"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', function () {

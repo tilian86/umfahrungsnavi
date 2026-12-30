@@ -21,7 +21,7 @@
 
   /* ------------------------------------------------------------ Grundwerte */
   // Mit ?v= in index.html und VERSION in sw.js zusammen hochzählen; steht unter Mehr.
-  var STAND = 'v62';
+  var STAND = 'v63';
   var BROUTER = 'https://brouter.de/brouter';
   // Eigener Routenrechner auf dem Funk-Server (seit v54, 21.12.2026). Das
   // oeffentliche brouter.de war ueberlastet: 7 bis 14 s je Anfrage oder
@@ -41,10 +41,10 @@
   //   keine Staus umfahren kann.
   // - darueber wie bis v53 nur brouter.de, dann Notlauf.
   var BROUTER_EIGEN = 'https://staufunk.46-225-133-113.sslip.io/brouter';
-  // = profil/umfahrung.brf, liegt auf dem Server als profiles2/staufunk3.brf.
+  // = profil/umfahrung.brf, liegt auf dem Server als profiles2/staufunk4.brf.
   // Bei jeder Aenderung am Profil: Datei unter neuem Namen aufspielen
   // (server/aufspielen.sh) und hier mitzaehlen.
-  var EIGEN_PROFIL = 'staufunk3';
+  var EIGEN_PROFIL = 'staufunk4';
   var EIGEN_NAH = 120, EIGEN_WEIT = 250;
   var EIGEN_PAUSE = 5 * 60 * 1000;      // Dienst meldet Fehler: so lange brouter.de
   // Zeitueberschreitung kann auch ein Funkloch sein - nur kurz aussetzen,
@@ -73,6 +73,16 @@
   // Von Hand gesetzte Sperren ("Stau hier", "Weiche aus"): da will der Fahrer
   // nicht durch. Sie wiegen deshalb wie ein 30-Minuten-Stau.
   var HAND_MINUTEN = 30;
+
+  // Kleine Strassen (Wohnstrassen, schmale Ortsverbindungen, Wirtschaftswege)
+  // kosten bei der Wahl einen Zuschlag je Kilometer - bei freier Fahrt eine
+  // volle Minute, mit wachsendem Stau auf der Hauptstrecke bis hinab zur
+  // Haelfte (v63, Florian 30.12.2026: „Der schickt mich jetzt lauter kleine
+  // Strassen … wenn kein Stau ist, kann ich ja auch die normale Strecke
+  // fahren“). Kein Schalter, sondern ein gleitender Preis: Eine Nebenstrasse
+  // muss sich lohnen, und je voller die Hauptstrecke, desto eher tut sie es.
+  // Dasselbe Mass steckt im Profil (`kleinmalus`, siehe kleinMalus()).
+  var KLEIN_PREIS = 1, KLEIN_PREIS_STAU = 0.5, KLEIN_STAU_VOLL = 3;
 
   // Eingebauter TomTom-Schluessel als Voreinstellung. Bewusste Entscheidung:
   // Gratis-Schluessel ohne hinterlegte Zahlungsdaten - schlimmstenfalls
@@ -133,6 +143,16 @@
   // Was der Fahrer zuletzt SELBST gewaehlt hat. Ohne das springt jede
   // Neuberechnung zurueck auf Vorschlag 1 - die Wahl wirkte "verselbstaendigt".
   var variantenWunsch = null;
+  // Hat der Fahrer eine Route bewusst angetippt, wirft die Automatik sie nicht
+  // wieder um - ausser dort entsteht NEUER Stau. { stau: Minuten bei der Wahl }
+  var wunschFest = null;
+  // Zaehlt jede Aenderung der Verkehrslage; daran haengen die Zwischenwerte in zeit()
+  var lageNr = 0;
+  // „Andere Route“ waehrend der Fahrt: { liste, bis }, siehe routenAuswahl()
+  var angebot = null, angebotLauf = 0;
+  // Ziel erreicht: keine Neuberechnung, keine Ansage mehr. `ruhe`: Fahrt
+  // beendet, Standort und Bildschirm-Wachhalten aus (fahrtBeenden)
+  var angekommen = false, ruhe = false;
   var hinweise = [], gesagt = {}, letzterText = '';
   var routePunkte = [], routeRefs = [], blitzer = [];
   // Baustellen und Hindernisse entlang der Route: NUR zum Ansagen. Eigener
@@ -142,7 +162,7 @@
   var folgen = true, sprache = false, nacht = false;
   var musikWeiter = true;                // Ansage ueber die Musik, siehe tonSitzung()
   var blitzWarnen = true, verkehrAn = true, stoppmodus = false, staumodus = false;
-  var schwelle = 5;                      // Minuten Zeitverlust
+  var schwelle = 0;                      // Minuten Zeitverlust, 0 = automatisch (grenzMinuten)
   var stadtmodus = 'auto';               // 'auto' | 'an' | 'aus'
   var tomtomKey = '';
   var profilId = null;
@@ -166,7 +186,7 @@
   var letzteVerkehrsRoute = 0, bremsTimer = null, verkehrsAnlass = false;
   var gerechneteNogos = null;            // Sperren, mit denen die Route gerechnet ist
   var verkehrLuecke = '';                // Quellen, die zuletzt nichts geliefert haben
-  var fahrmodus = false, drehung = 0, zoomStufe = 0, tempoKmh = 0;
+  var fahrmodus = false, drehung = 0, zoomStufe = 0, zoomFest = 0, tempoKmh = 0;
   var kumWeg = [], limitAktuell = null, limitGesagt = null, limitGesagtUm = 0;
   var abschnitte = null;                 // strassenArten() der gewaehlten Route
   // Strassennamen kommen von OSRM (BRouter kennt keine), siehe strassenLaufBauen()
@@ -358,7 +378,7 @@
   // mit "Übersicht" (Folgen aus), nach einer Neuberechnung mit Auswahl
   // (auswahlBis) oder mit einem Tipp auf die Ankunftszeile (NAVI_OFFEN lang).
   // Einmal losgefahren bleibt er an, auch an der Ampel.
-  var naviModus = false, naviOffenBis = 0, NAVI_OFFEN = 15000, naviTimer = null;
+  var naviModus = false, naviOffenBis = 0, NAVI_OFFEN = 15000, modusTimer = null;
   var unterwegs = false;           // einmal ueber 12 km/h gewesen (fuer die Uhr)
   // Seit v60 beginnt die Fahransicht sofort, wenn ein Ziel gewaehlt ist und
   // die Karte folgt - nicht erst ab 12 km/h (Florian 22.12.2026: antippen,
@@ -369,15 +389,18 @@
     var jetzt = Date.now();
     naviModus = !!(fahrmodus && ziel && routePunkte.length);
     unterwegs = !!(ziel && routePunkte.length && (unterwegs || tempoKmh >= 12));
+    if (angebot && jetzt >= angebot.bis) { angebotZu(); return; }   // ruft hierher zurueck
     var wahl = varianten.length > 1 && jetzt < auswahlBis;
     document.body.classList.toggle('navi', naviModus && jetzt >= naviOffenBis && !stoppmodus);
     document.body.classList.toggle('wahl', wahl);
+    document.body.classList.toggle('waehlt', !!angebot);
     // Im Stand kommt kein GPS-Takt, der neu prueft: selbst wecken, wenn die
     // Auswahlzeit oder das offene Zielfeld ablaeuft
-    clearTimeout(naviTimer);
-    var bis = [auswahlBis, naviOffenBis].filter(function (t) { return t > jetzt && isFinite(t); });
-    if (naviModus && bis.length) {
-      naviTimer = setTimeout(naviModusPruefen, Math.min.apply(null, bis) - jetzt + 60);
+    clearTimeout(modusTimer);
+    var bis = [auswahlBis, naviOffenBis, angebot ? angebot.bis : 0]
+      .filter(function (t) { return t > jetzt && isFinite(t); });
+    if ((naviModus || angebot) && bis.length) {
+      modusTimer = setTimeout(naviModusPruefen, Math.min.apply(null, bis) - jetzt + 60);
     }
     routeKlasse();
   }
@@ -441,7 +464,11 @@
       return;
     }
     var z = tempoZoom();
-    if (z !== zoomStufe) zoomStufe = z; else z = karte.getZoom();
+    // Die Stufe gilt, bis die Karte dort angekommen ist: Kommt mitten in der
+    // Fahrt der Kamera die naechste Ortung, bliebe sie sonst weit draussen
+    // haengen (nach „Andere Route“ oder Uebersicht).
+    if (z !== zoomStufe) { zoomStufe = z; zoomFest = Date.now() + 1500; }
+    else if (Date.now() > zoomFest) z = karte.getZoom();
     kamera({
       center: m(ll), zoom: z, bearing: kurs, pitch: 58,
       // Innenabstand oben schiebt den Fokuspunkt nach unten - das Auto sitzt
@@ -566,6 +593,10 @@
     karte.addLayer({ id: 'route-neben', source: 'routen', type: 'line',
       filter: ['==', ['get', 'art'], 'neben'],
       paint: { 'line-color': '#8a929c', 'line-width': 4, 'line-opacity': .55, 'line-dasharray': [1.6, 1.8] },
+      layout: { 'line-cap': 'round', 'line-join': 'round' } });
+    karte.addLayer({ id: 'route-wahl', source: 'routen', type: 'line',
+      filter: ['==', ['get', 'art'], 'wahl'],
+      paint: { 'line-color': ['get', 'farbe'], 'line-width': 7 },
       layout: { 'line-cap': 'round', 'line-join': 'round' } });
     karte.addLayer({ id: 'route-rand', source: 'routen', type: 'line',
       filter: ['==', ['get', 'art'], 'haupt'],
@@ -730,20 +761,26 @@
     karte.once('idle', function () { if (!karte.getSource('routen')) ebenenAnlegen(); });
   }
 
+  // „Andere Route“: jeder Weg in der Farbe seiner Kachel. Gruen, Gelb und Rot
+  // gehoeren der Verkehrslage, Blau der laufenden Route.
+  var WAHL_FARBEN = ['', '#b07cf7', '#f47fc0'];
   function routenZeichnen() {
     setTimeout(naviModusPruefen, 0);
     if (!karte.getSource('routen')) return;
     var fs = [];
-    varianten.forEach(function (v, j) {
+    function linie(v, haupt, farbe) {
       fs.push({ type: 'Feature',
-        properties: { art: j === variante ? 'haupt' : 'neben' },
+        properties: { art: haupt ? 'haupt' : farbe ? 'wahl' : 'neben', farbe: farbe || '' },
         geometry: { type: 'LineString', coordinates: v.koord.map(m) } });
-    });
+    }
+    varianten.forEach(function (v, j) { if (!angebot || j === variante) linie(v, j === variante); });
+    if (angebot) angebot.liste.forEach(function (v, i) { if (!v.jetzt) linie(v, false, WAHL_FARBEN[i]); });
     karte.getSource('routen').setData({ type: 'FeatureCollection', features: fs });
     karte.setPaintProperty('route-rand', 'line-color', nacht ? '#000' : '#fff');
   }
 
   function sperrenZeichnen() {
+    lageNr++;                             // gemerkte Fahrzeiten samt Stau gelten nicht mehr
     stauKnopf();
     if (!karte.getSource('sperrzonen')) return;
     karte.getSource('sperrzonen').setData({
@@ -810,6 +847,7 @@
   }
 
   function positionNeu(p) {
+    if (ruhe) return;                     // Fahrt beendet, nichts mehr verfolgen
     letzteMeldung = Date.now();
     var ll = [p.coords.latitude, p.coords.longitude];
     var acc = p.coords.accuracy || 0;
@@ -862,10 +900,15 @@
         else folgeAnsicht(zeigen);
       });
     }
+    if (angekommen) { sicher(nachAnkunft, ll); sicher(standPruefen); return; }
     if (erste && ziel) route();
     if (ziel && !gesagt.ziel && Date.now() - fahrtGemerkt > 60000) fahrtMerken();
+    stopps.forEach(function (s) { if (!s.da && abstand(ll, s.ort) < 80) s.da = true; });
     if (ziel && routePunkte.length) {
-      [bannerAktualisieren, abweichungPruefen, fahrdatenZeigen,
+      sicher(bannerAktualisieren, ll);
+      sicher(endeKnopf);
+      if (angekommen) return;             // eben angekommen: ab jetzt Ruhe
+      [abweichungPruefen, fahrdatenZeigen,
        durchfahrenPruefen, alternativenRaeumen, uhrStandSenden].forEach(function (f) { sicher(f, ll); });
       if (blitzBisS && lotS > blitzBisS - 5000) sicher(blitzerNachladen);
       if (naviNeu) { naviNeu = false; letzteNeu = Date.now(); abseitsZaehler = 0; route(); }
@@ -899,12 +942,13 @@
   // Laeuft alle 2 Sekunden. Erkennt die eingeschlafene Positionsabfrage und
   // laesst Folgen beim Fahren wieder einrasten.
   function gpsWache() {
+    if (ruhe) { $('gpsfahne').hidden = true; return; }
     var jetzt = Date.now();
     var still = letzteMeldung ? jetzt - letzteMeldung : 0;
     var alt = still > GPS_STILL;
     gpsAnzeigen(alt ? still : 0);
     if (alt && jetzt - gpsNeustart > 15000) standortStarten();
-    if (!folgen && standort && !alt && tempoKmh >= 15 &&
+    if (!folgen && !angebot && standort && !alt && tempoKmh >= 15 &&
         jetzt - kartenBeruehrt > WIEDER_FOLGEN && $('sheet').hidden && !$('kartenmenue')) {
       folgenSetzen(true);
     }
@@ -998,8 +1042,13 @@
   // `ab`: erst ab diesem Routenpunkt zaehlen (was hinter einem liegt, ist
   // schon durchfahren).
   function stauAufRoute(ab) {
+    return Math.round(stauVorMir(ab));
+  }
+  function stauVorMir(ab) {
     if (!routePunkte.length) return 0;
-    return Math.round(stauAuf(ab ? routePunkte.slice(ab) : routePunkte));
+    var v = varianten[variante];
+    if (v && v.koord === routePunkte) return stauVon(v, ab);
+    return stauAuf(ab ? routePunkte.slice(ab) : routePunkte);
   }
 
   // Minuten Stau auf einer Strecke: je Sperre anteilig nach den Metern, die
@@ -1010,11 +1059,13 @@
   // zaehlen dann so schwer, wie sie beim Routing wiegen (Vergleich der
   // Vorschlaege), sonst wie gemeldet (Anzeige der Ankunftszeit).
   // `ohneVorMir`: die Stellen des Stau-Knopfs nicht mitzaehlen.
-  function stauAuf(koord, fuerWahl, ohneVorMir) {
+  // `ohneKetten`: die gemessenen Staus auch nicht (siehe stauVon).
+  function stauAuf(koord, fuerWahl, ohneVorMir, ohneKetten) {
     var summe = 0;
     if (!koord || koord.length < 2) return 0;
     sperren.forEach(function (sp) {
       if (ohneVorMir && istVorMir(sp)) return;
+      if (ohneKetten && sp.weg) return;
       var min = fuerWahl ? wahlMinuten(sp) : sp.minuten;
       if (!min) return;
       var drin = streckeImKreis(koord, sp.ort, sp.radius);
@@ -1031,18 +1082,98 @@
   // eigene Zeit (`min`) rechnet immer mit freier Fahrt - nach ihr sortiert,
   // saehe die Route mitten durch den Stau immer am schnellsten aus.
   function zeit(v) {
-    if (v.malus == null) v.malus = stauAuf(v.koord, true);
+    if (v.malusNr !== lageNr) { v.malus = stauVon(v, 0, true); v.malusNr = lageNr; }
     return v.min + v.malus;
+  }
+
+  // Seit v63 wird der Verkehr auf JEDEM Vorschlag gemessen, bevor gewaehlt
+  // wird (Verkehr.messen: Tempo jetzt gegen freie Fahrt auf allen Strassen).
+  // Damit zaehlt der wirkliche Verlust auf dem ganzen Weg, nicht nur der in
+  // den gemerkten Sperrkreisen - auch der auf der Umfahrung selbst.
+  var MESS_HALTEN = 15 * 60 * 1000;
+  function gemessen(v) { return !!(v && v.mess && Date.now() - v.messUm < MESS_HALTEN); }
+  function kumVon(v) {
+    if (!v.kum || v.kum.length !== v.koord.length) {
+      v.kum = [0];
+      for (var i = 1; i < v.koord.length; i++) v.kum[i] = v.kum[i - 1] + abstand(v.koord[i - 1], v.koord[i]);
+    }
+    return v.kum;
+  }
+  // Minuten Stau auf einem Vorschlag, ab Punkt `ab`. Ungemessen (kein
+  // Schluessel, Funkloch, Rad) zaehlen wie bisher nur die Sperrkreise.
+  function stauVon(v, ab, fuerWahl, ohneVorMir) {
+    if (!v || !v.koord) return 0;
+    var mess = gemessen(v);
+    var summe = stauAuf(ab ? v.koord.slice(ab) : v.koord, fuerWahl, ohneVorMir, mess);
+    if (!mess) return summe;
+    var hier = ab ? kumVon(v)[ab] : 0;
+    v.mess.laeufe.forEach(function (l) {
+      if (l.bis <= hier) return;
+      // Steht dort schon eine Meldung (Autobahn, Land, von Hand), zaehlt der
+      // Stau nur einmal
+      if (sperren.some(function (sp) {
+        if (sp.weg || (ohneVorMir && istVorMir(sp))) return false;
+        if (!(fuerWahl ? wahlMinuten(sp) : sp.minuten)) return false;
+        return l.orte.some(function (o) { return abstand(o, sp.ort) <= sp.radius; });
+      })) return;
+      summe += l.minuten * (hier > l.von ? (l.bis - hier) / (l.bis - l.von) : 1);
+    });
+    return summe;
+  }
+
+  // Preis je Kilometer kleiner Strasse fuer DIESE Auswahl (siehe KLEIN_PREIS).
+  // Massstab ist der Weg, den man bei freier Fahrt naehme: Wie viel verliert
+  // man darauf gerade? Alle Vorschlaege bekommen denselben Preis.
+  function kleinPreis(liste) {
+    if (modus === 'rad' || schleichErzwingen) return 0;
+    if (feldwegeFrei) return KLEIN_PREIS_STAU;
+    var normal = normalWeg(liste), verlust = normal ? zeit(normal) - normal.min : 0;
+    return KLEIN_PREIS - (KLEIN_PREIS - KLEIN_PREIS_STAU) * Math.min(1, verlust / KLEIN_STAU_VOLL);
+  }
+  // Der Weg, den man bei freier Fahrt naehme
+  function normalWeg(liste) {
+    return liste.reduce(function (a, v) {
+      return !a || v.min + KLEIN_PREIS * kleinKm(v) < a.min + KLEIN_PREIS * kleinKm(a) ? v : a;
+    }, null);
+  }
+  function kleinKm(v) { return ((v.art && v.art.wohn) || 0) / 1000; }
+  // Dasselbe nur fuer den Rest ab Meter `s` - was hinter uns liegt, zaehlt nicht
+  function kleinRest(v, s) {
+    var m = v.messages, i = 1, weg = 0;
+    if (!m || m.length < 2) {
+      var kum = kumVon(v);
+      return kleinKm(v) * (1 - s / (kum[kum.length - 1] || 1));
+    }
+    var iD = m[0].indexOf('Distance');
+    for (; i < m.length; i++) {
+      weg += parseInt(m[i][iD], 10) || 0;
+      if (weg > s) break;
+    }
+    return streckenArt([m[0]].concat(m.slice(i))).wohn / 1000;
+  }
+  // Danach wird sortiert: Minuten samt Stau plus Zuschlag fuer kleine Strassen
+  function wahlWert(v, preis) { return zeit(v) + preis * kleinKm(v); }
+
+  // Ab wie viel Verlust sich die Suche nach einer Umfahrung lohnt. Bis v62
+  // starr 5 Minuten - auf einer Fahrt von 20 Minuten blieb so jede rote
+  // Stelle unbeachtet. „Automatisch“: ein Achtel der Fahrzeit, zwischen 2 und
+  // 5 Minuten. Unter 2 Minuten liegt der Messfehler; ob die Umfahrung dann
+  // wirklich genommen wird, entscheidet immer der Zeitvergleich.
+  function grenzMinuten(fahrzeit) {
+    if (schwelle) return schwelle;
+    return Math.max(2, Math.min(5, (fahrzeit || 16) / 8));
   }
 
   // Aus dem gemeldeten Zeitverlust wird das Sperrgewicht (Kosten je Meter im
   // Kreis, siehe MINUTE_KOSTEN). Ein 20-Minuten-Stau verbiegt die Route
-  // deutlich staerker als ein 6-Minuten-Stau. Bei einer TomTom-Kette traegt
-  // jeder Kreis den GANZEN Stau: liegen mehrere Kreise auf einem Wegstueck
-  // ohne Kreuzung, rechnet BRouter davon nur einen an.
+  // deutlich staerker als ein 6-Minuten-Stau. Ein gemessener Stau liegt als
+  // Kette enger Kreise auf der Strasse; jeder traegt seinen Anteil. Dass
+  // BRouter davon nur etwa ein Viertel anrechnet, gleicht ANRECHNUNG aus
+  // (nachgemessen 30.12.2026 mit 20 Staus auf 13 Strecken).
   function gewichtAus(sp) {
     if (sp.hart) return 0;                          // 0 = harte Sperre
-    var min = Math.max(wahlMinuten(sp), sp.gesamt || 0, 1);
+    var min = sp.weg ? Math.max(0.2, sp.gesamt / sp.stuecke)
+                     : Math.max(wahlMinuten(sp), sp.gesamt || 0, 1);
     // Nie 0 - ohne Gewicht wuerde BRouter die Zone hart sperren
     return Math.max(1, Math.round(min * MINUTE_KOSTEN / (2 * sp.radius * ANRECHNUNG)));
   }
@@ -1058,6 +1189,8 @@
       quelle: s.quelle || 'hand',
       ref: s.ref || null,                 // Autobahn, fuers Nachmessen
       art: s.art || null,                 // 'sperrung': Nachtsperrung mit Zeitfenster
+      // Gemessener Stau: Punkte zum Nachmessen, Zahl der Kreise, Kennung der Kette
+      weg: s.weg || null, stuecke: s.stuecke || 1, kette: s.kette || null,
       bestaetigt: Date.now()              // zuletzt als Stau gemessen
     };
     sp.gewicht = gewichtAus(sp);
@@ -1068,12 +1201,20 @@
   }
 
   function sperreEntfernen(s) {
-    var i = sperren.indexOf(s);
-    if (i < 0) return;
-    sperren.splice(i, 1);
+    if (sperren.indexOf(s) < 0) return;
+    sperren = sperren.filter(function (sp) { return sp !== s && !(s.kette && sp.kette === s.kette); });
     sperrenZeichnen();
     stoerfahne();
     if (ziel) route();
+  }
+  // Eine Kette ist fuer den Fahrer EINE Stoerung: von jeder nur den ersten Kreis
+  function stoerungen() {
+    var ketten = {};
+    return sperren.filter(function (sp) {
+      if (!sp.kette) return true;
+      if (ketten[sp.kette]) return false;
+      return (ketten[sp.kette] = true);
+    });
   }
 
   function sperrenLeeren(nurQuelle) {
@@ -1092,12 +1233,15 @@
   }
 
   function stoerfahne() {
-    var f = $('stoerfahne');
-    if (!sperren.length) { f.hidden = true; return; }
+    var f = $('stoerfahne'), n = stoerungen().length;
+    if (!n) { f.hidden = true; return; }
     f.hidden = false;
-    f.textContent = 'Umfahrung aktiv · ' + sperren.length +
-                    (sperren.length === 1 ? ' Störung' : ' Störungen') +
-                    gespartText() + ' ›';
+    // „Umfahrung aktiv“ nur, wenn auch umfahren wird: Fuehrt die Route selbst
+    // durch den Stau, weil es nichts Besseres gibt, steht das da.
+    var gespart = gespartText(), drauf = gespart ? 0 : stauAufRoute();
+    f.textContent = drauf >= 1
+      ? 'Stau auf der Strecke · ' + drauf + ' min ›'
+      : 'Umfahrung aktiv · ' + n + (n === 1 ? ' Störung' : ' Störungen') + gespart + ' ›';
   }
 
   // Wirklich gesparte Minuten: um wie viel spaeter man ankaeme, wenn man
@@ -1110,8 +1254,8 @@
   function gespartText() {
     var gew = varianten[variante];
     if (!vergleichsweg || !gew || !gew.koord) return '';
-    var durch = vergleichsweg.min + stauAuf(vergleichsweg.koord);
-    var umweg = gew.min + stauAuf(gew.koord);
+    var durch = vergleichsweg.min + stauVon(vergleichsweg);
+    var umweg = gew.min + stauVon(gew);
     var min = Math.round(durch - umweg);
     return min >= 1 ? ' · ' + min + ' min gespart' : '';
   }
@@ -1120,14 +1264,15 @@
   // reihum durchgehen, damit man jede einzeln ansehen kann.
   var stoerZeiger = 0;
   function stoerungZeigen() {
-    if (!sperren.length) return;
-    stoerZeiger = stoerZeiger % sperren.length;
-    var sp = sperren[stoerZeiger];
+    var liste = stoerungen();
+    if (!liste.length) return;
+    stoerZeiger = stoerZeiger % liste.length;
+    var sp = liste[stoerZeiger];
     stoerZeiger++;
     folgenSetzen(false);
     karte.easeTo({ center: [sp.ort[1], sp.ort[0]], zoom: 15, bearing: 0, pitch: 0, duration: 700 });
-    info(sp.text + (sperren.length > 1
-      ? ' · ' + stoerZeiger + '/' + sperren.length + ' – nochmal tippen für die nächste'
+    info(sp.text + (liste.length > 1
+      ? ' · ' + stoerZeiger + '/' + liste.length + ' – nochmal tippen für die nächste'
       : ' · tippe den roten Kreis an, um sie zu löschen'));
   }
 
@@ -1254,7 +1399,7 @@
   // 30 Minuten je Kreis, und schon eine Parallelstrasse am Rand des Kreises
   // liess eine 5 Minuten laengere Umfahrung durchfallen. Ob ein Weg durch die
   // Stau-Stellen fuehrt, prueft die 60-m-Abfrage.
-  function umfahrungsZeit(v) { return v.min + stauAuf(v.koord, false, true); }
+  function umfahrungsZeit(v) { return v.min + stauVon(v, 0, false, true); }
   function ausweichPruefen(letzter) {
     if (!ausweich || !ausweich.offen) return;
     var zonen = sperren.filter(istVorMir), beste = -1;
@@ -1286,9 +1431,9 @@
   function ausweichenAb(stufe) {
     if (!ziel || !routePunkte.length || !standort) return;
     var idx = routenIndex(standort);
-    var alt = varianten[variante], ganz = kumWeg[kumWeg.length - 1] || 1;
+    var alt = varianten[variante];
     var lage = {
-      min: (alt ? alt.min * (ganz - kumWeg[idx]) / ganz : 0) + stauAufRoute(Math.max(0, idx - 1)),
+      min: (alt ? restMinuten(alt, kumWeg[idx]) : 0) + stauVorMir(Math.max(0, idx - 1)),
       wunsch: variantenWunsch, offen: true
     };
     var abHier = kumWeg[idx];
@@ -1362,8 +1507,103 @@
     });
   }
 
+  // Das Ergebnis von Verkehr.messen am Vorschlag merken. `ab`: Meter, ab denen
+  // gemessen wurde (unterwegs nur noch der Rest der Strecke).
+  function messungMerken(v, m, ab) {
+    if (!v || !m) return;
+    v.mess = { bekannt: m.bekannt, minuten: m.minuten, laeufe: m.laeufe.map(function (l) {
+      return { von: l.von + (ab || 0), bis: l.bis + (ab || 0), minuten: l.minuten,
+               tempo: l.tempo, zu: l.zu, orte: l.orte };
+    }) };
+    v.messUm = Date.now();
+    lageNr++;
+  }
+
+  // Verkehr auf mehreren Vorschlaegen zugleich messen. Laenger als `ms` wird
+  // nicht gewartet - dann entscheiden die Meldungen wie bis v62.
+  function wegeMessen(liste, ms) {
+    var offen = liste.filter(function (v) { return v && !gemessen(v); });
+    if (modus === 'rad' || !verkehrAn || !tomtomKey || !offen.length) return Promise.resolve(false);
+    var km = offen.reduce(function (a, v) { return Math.max(a, v.km); }, 0);
+    return Promise.race([
+      window.Verkehr.messen(offen.map(function (v) { return v.koord; }), tomtomKey, Math.min(km + 1, 30)),
+      new Promise(function (f) { setTimeout(function () { f({ ausfall: true }); }, ms || 2500); })
+    ]).then(function (m) {
+      if (m.ausfall) return false;
+      offen.forEach(function (v, i) { messungMerken(v, m[i], 0); });
+      return true;
+    }).catch(function () { return false; });
+  }
+
+  // Gemessene Staus mit den gemerkten Ketten abgleichen (`vorne`: die Strecke
+  // vor uns). Derselbe Stau, keine 300 m entfernt, bestaetigt seine Kreise;
+  // ist er deutlich gewachsen oder geschrumpft, ersetzt die neue Messung sie
+  // still. Zurueck kommt nur wirklich Neues.
+  var kettenNr = 0;
+  function kettenBilden(kreise) {
+    var ketten = {};
+    kreise.forEach(function (st) { (ketten[st.lauf] = ketten[st.lauf] || []).push(st); });
+    return Object.keys(ketten).map(function (nr) {
+      kettenNr++;
+      ketten[nr].forEach(function (st) { st.kette = 'k' + kettenNr; });
+      return ketten[nr];
+    });
+  }
+  function minutenSumme(liste) { return liste.reduce(function (a, s) { return a + s.minuten; }, 0); }
+  function kettenAbgleichen(kreise, vorne, jetzt) {
+    var neu = [];
+    var drauf = sperren.filter(function (sp) { return sp.weg && streckeImKreis(vorne, sp.ort, 60) > 0; });
+    kettenBilden(kreise).forEach(function (teile) {
+      var alt = drauf.filter(function (sp) {
+        return teile.some(function (st) { return abstand(st.ort, sp.ort) < 300; });
+      });
+      if (!alt.length) { neu = neu.concat(teile); return; }
+      var vorher = minutenSumme(alt);
+      if (Math.abs(minutenSumme(teile) - vorher) >= Math.max(1.5, vorher * 0.3)) {
+        sperren = sperren.filter(function (sp) { return alt.indexOf(sp) < 0; });
+        teile.forEach(sperreHinzufuegen);
+      } else {
+        alt.forEach(function (sp) { sp.bestaetigt = jetzt; });
+      }
+    });
+    return neu;
+  }
+  // Vor der ersten Auswahl: die Staus ALLER gemessenen Vorschlaege als Kreise
+  // merken, damit die Umfahrung nicht in den naechsten fuehrt. Gibt zurueck,
+  // wie viele dazukamen.
+  var KREISE_MAX = 60;
+  function stausMerken(liste) {
+    var dazu = 0;
+    liste.forEach(function (v) {
+      if (!gemessen(v)) return;
+      kettenBilden(window.Verkehr.stoerungenAus(v.mess, v.koord, 0)).forEach(function (teile) {
+        teile.forEach(function (st) {
+          if (sperren.length >= KREISE_MAX ||
+              sperren.some(function (sp) { return abstand(sp.ort, st.ort) < Math.max(150, sp.weg ? 0 : sp.radius); })) return;
+          sperreHinzufuegen(st);
+          dazu++;
+        });
+      });
+    });
+    return dazu;
+  }
+
+  // „Stau voraus, 4 Minuten.“ wartet, bis feststeht, was daraus folgt - dann
+  // kommt beides in EINEM Satz (stauSagen, aus route() oder von hier).
+  var stauSatz = '', stauSatzMin = 0;
+  // `neueRoute`: Es aendert sich etwas, das wird immer gesagt. Ein kleiner Stau,
+  // an dem sich nichts aendern laesst, ist keine Ansage wert - er steht unten
+  // in der Ankunftszeile.
+  function stauSagen(folge, neueRoute) {
+    var satz = stauSatz, min = stauSatzMin;
+    stauSatz = ''; stauSatzMin = 0;
+    if (!sprache || angekommen || (!neueRoute && (!satz || min < 4))) return;
+    letzterText = '';
+    sagen((satz ? satz + ' ' : '') + folge);
+  }
+
   function verkehrPruefen(stillschweigend) {
-    if (modus === 'rad') return;         // Stau interessiert das Rad nicht
+    if (modus === 'rad' || angekommen || ruhe) return;   // Stau interessiert das Rad nicht
     if (!verkehrAn || !routePunkte.length || verkehrLaeuft) return;
     verkehrLaeuft = true;
     letzterVerkehr = Date.now();
@@ -1375,22 +1615,24 @@
     }
 
     // Nur den Teil vor uns betrachten - hinter uns liegende Staus sind egal.
-    var vorne = routePunkte.slice(standort ? routenIndex(standort) : 0);
+    var ab = standort ? routenIndex(standort) : 0;
+    var vorne = routePunkte.slice(ab);
     if (vorne.length < 2) { fertig(); return; }
+    var weg = varianten[variante], abMeter = kumWeg[ab] || 0;
+    if (weg && weg.koord !== routePunkte) weg = null;
 
-    // Vorausschau: bei langen Fahrten reichen 15 km (weiter vorn aendert sich
-    // die Lage bis zum Eintreffen ohnehin). Bei kurzen Fahrten muss aber die
-    // GANZE Reststrecke geprueft werden - sonst faellt ausgerechnet der
-    // zaehe Zielbereich durchs Raster, wie bei Tuebingen -> Reutlingen (15,9 km).
-    var restKm = 0;
-    for (var i = 1; i < vorne.length; i++) restKm += abstand(vorne[i - 1], vorne[i]);
-    restKm /= 1000;
-    var sichtKm = restKm <= 25 ? restKm + 1 : 15;
+    // Vorausschau: 30 km (weiter vorn aendert sich die Lage bis zum
+    // Eintreffen ohnehin). Ist der Rest kuerzer, wird er GANZ geprueft -
+    // sonst faellt ausgerechnet der zaehe Zielbereich durchs Raster.
+    var restKm = ((kumWeg[kumWeg.length - 1] || 0) - abMeter) / 1000;
+    var sichtKm = Math.min(restKm + 1, 30);
+    var grenze = grenzMinuten(weg ? restMinuten(weg, abMeter) : restKm * 1.5);
 
     var neu = [];
-    window.Verkehr.alleStoerungen(vorne, routeRefs, tomtomKey, schwelle, sichtKm)
+    window.Verkehr.alleStoerungen(vorne, routeRefs, tomtomKey, grenze, sichtKm)
       .then(function (stoerungen) {
         var jetzt = Date.now();
+        messungMerken(weg, stoerungen.messung, abMeter);
         verkehrLuecke = (stoerungen.ausfall || []).join(', ');
         hindernisse = stoerungen.hinweise || [];
         hindernisseZeichnen();
@@ -1398,10 +1640,12 @@
         // 1. Gemeldetes mit den Sperren abgleichen: derselbe Stau bestaetigt
         //    seine Sperre, ein neuer bekommt eine. 500 m Spielraum, weil die
         //    TomTom-Messpunkte mit jeder Pruefung ein Stueck weiterwandern.
+        neu = kettenAbgleichen(stoerungen.filter(function (st) { return st.weg; }), vorne, jetzt);
         stoerungen.forEach(function (st) {
           var alt = null;
+          if (st.weg) return;
           sperren.forEach(function (sp) {
-            if (!alt && istAuto(sp) &&
+            if (!alt && istAuto(sp) && !sp.weg &&
                 abstand(sp.ort, st.ort) < Math.max(Math.max(sp.radius, st.radius || 0) * 1.2, 500)) alt = sp;
           });
           if (!alt) { neu.push(st); return; }
@@ -1451,21 +1695,27 @@
           if (!stoerungen.length && verkehrLuecke) {
             info('Verkehrsdaten gerade nicht verfügbar (' + verkehrLuecke + ')');
           } else if (autos) {
-            info('Verkehrslage unverändert – Umfahrung bleibt');
+            info('Verkehrslage unverändert' + (stauAufRoute(ab) ? '' : ' – Umfahrung bleibt'));
           } else {
-            info(tomtomKey ? 'Freie Fahrt – keine Störung ab ' + schwelle + ' min'
+            var etwas = stauAufRoute(ab);
+            info(tomtomKey ? (etwas ? 'Etwas dichter Verkehr: +' + etwas + ' min, eine Umfahrung lohnt sich nicht'
+                                    : 'Freie Fahrt auf deiner Strecke')
                            : 'Keine Autobahn-Störung. Für Staus auf Land- und '
                              + 'Stadtstraßen fehlt der TomTom-Schlüssel.');
           }
         }
-        if (neu.length) uhrStauMelden(neu);
-        if (neu.length && sprache) {
-          var min = Math.round(neu.reduce(function (a, s) { return a + s.minuten; }, 0));
-          letzterText = '';
-          sagen(neu.length === 1
-            ? (min ? 'Stau voraus, ' + min + ' Minuten.' : 'Sperrung voraus.') + ' Ich suche eine Umfahrung.'
-            : neu.length + ' Störungen voraus, zusammen ' + min +
-              ' Minuten. Ich suche eine Umfahrung.');
+        if (neu.length) {
+          // Eine Kette von Kreisen ist EIN Stau
+          var gesehen = {}, orte = neu.filter(function (st) {
+            if (!st.kette) return true;
+            if (gesehen[st.kette]) return false;
+            return (gesehen[st.kette] = true);
+          });
+          var min = Math.round(minutenSumme(neu));
+          uhrStauMelden(orte, min);
+          stauSatz = orte.length > 1 ? orte.length + ' Störungen voraus, zusammen ' + min + ' Minuten.'
+                   : min ? 'Stau voraus, ' + min + (min === 1 ? ' Minute.' : ' Minuten.') : 'Sperrung voraus.';
+          stauSatzMin = neu.some(function (s) { return s.hart; }) ? 99 : min;
         }
         // Neu, geaendert, aufgeloest - oder eine frueher gebremste Rechnung,
         // die noch aussteht: das erledigt die gebremste Neuberechnung.
@@ -1485,9 +1735,27 @@
   function verkehrsNeuberechnung() {
     clearTimeout(bremsTimer);
     bremsTimer = null;
-    if (!ziel || !standort || nogoParameter() === gerechneteNogos) return;
+    if (!ziel || !standort || angekommen || ruhe) return;
+    if (nogoParameter() === gerechneteNogos) { stauSagen('Die Strecke bleibt die schnellste.'); return; }
+    // Sucht er gerade selbst eine andere Route aus, nicht dazwischenfunken
+    if (angebot) { bremsTimer = setTimeout(verkehrsNeuberechnung, 10000); return; }
+    // Seine eigene Wahl gilt, bis dort deutlich mehr Stau steht als vorher
+    if (wunschFest && varianten[variante]) {
+      var idx = routenIndex(standort), drauf = stauVon(varianten[variante], idx, true);
+      var rest = restMinuten(varianten[variante], kumWeg[idx]);
+      if (drauf < wunschFest.stau + Math.max(3, grenzMinuten(rest))) {
+        wunschFest.stau = Math.min(wunschFest.stau, drauf);
+        gerechneteNogos = nogoParameter();
+        stauSagen('Ich bleibe auf deiner Route.');
+        return;
+      }
+    }
     var warten = letzteVerkehrsRoute + BREMSE - Date.now();
-    if (warten > 0) { bremsTimer = setTimeout(verkehrsNeuberechnung, warten); return; }
+    if (warten > 0) {
+      if (stauSatzMin >= 4) stauSagen('Ich suche gleich eine Umfahrung.');
+      bremsTimer = setTimeout(verkehrsNeuberechnung, warten);
+      return;
+    }
     letzteVerkehrsRoute = Date.now();
     verkehrsAnlass = true;
     route();
@@ -1537,12 +1805,14 @@
     });
   }
 
+  var VERKEHR_TAKT = 120000;
   function verkehrTaktStarten() {
     clearInterval(verkehrTimer);
-    // Alle drei Minuten. Häufiger lohnt nicht - Staumeldungen ändern sich
-    // nicht schneller, und das TomTom-Freikontingent ist begrenzt.
+    // Alle zwei Minuten (bis v62 drei). Eine Prüfung kostet auf 20 km etwa
+    // zehn kleine TomTom-Kacheln; das Freikontingent reicht so für rund
+    // 300 Stunden Fahrt im Monat.
     verkehrTimer = setInterval(function () {
-      if (!ziel || !routePunkte.length || !standort) return;
+      if (!ziel || !routePunkte.length || !standort || angekommen || ruhe) return;
       var v = varianten[variante];
       if (!routeRefs.length && v && v.messages) {
         // Kennungen nachholen, falls die Auskunft beim ersten Mal klemmte
@@ -1551,7 +1821,7 @@
           verkehrPruefen(true);
         });
       } else verkehrPruefen(true);
-    }, 180000);
+    }, VERKEHR_TAKT);
   }
 
   /* ------------------------------------------------------------------ Blitzer */
@@ -1720,7 +1990,7 @@
   // Das eigene Profil wird beim ersten Start zu BRouter hochgeladen und die
   // Kennung gemerkt. BRouter räumt hochgeladene Profile irgendwann weg -
   // deshalb bei einem Fehlschlag einmal neu hochladen.
-  var PROFIL_VERSION = '3';   // bei jeder Aenderung an umfahrung.brf hochzaehlen
+  var PROFIL_VERSION = '4';   // bei jeder Aenderung an umfahrung.brf hochzaehlen
   function profilBesorgen(erzwingen) {
     var gemerkt = geholt('profilid', '');
     if (geholt('profilv', '') !== PROFIL_VERSION) { gemerkt = ''; merken('profilv', PROFIL_VERSION); }
@@ -1751,6 +2021,14 @@
   function zielSetzen(lat, lon, name) {
     ziel = [lat, lon];
     zielName = name || '';
+    // Neue Fahrt: Was auf der alten gewaehlt oder erreicht war, gilt nicht
+    // mehr. Der Wunsch blieb bis v62 haengen - wer gestern „Schleichweg“
+    // angetippt hatte, bekam ihn heute zu jedem Ziel vorausgewaehlt.
+    variantenWunsch = null; wunschFest = null; stauSatz = '';
+    clearTimeout(bremsTimer); bremsTimer = null; letzteVerkehrsRoute = 0;
+    angekommen = false;
+    angebotZu();
+    ruheEnde();
     if (zielMarke) zielMarke.remove();
     var zEl = document.createElement('div');
     zEl.className = 'ziel-punkt';
@@ -1767,6 +2045,8 @@
     // Gewaehlt heisst losfahren: Karte folgt, Zielfeld macht Platz
     naviOffenBis = 0;
     folgenSetzen(true);
+    // Auch unterwegs: zum neuen Ziel alle Vorschlaege, vorher gemessen
+    alternativenGewuenscht = true;
     route();
   }
 
@@ -1808,6 +2088,10 @@
 
   function zielLoeschen() {
     setTimeout(naviModusPruefen, 0);
+    angebotZu();
+    variantenWunsch = null; wunschFest = null; stauSatz = '';
+    angekommen = false; vergleichsweg = null;
+    laeuft++;                             // eine laufende Rechnung gilt nicht mehr
     ziel = null; zielName = ''; varianten = []; hinweise = [];
     routePunkte = []; routeRefs = []; blitzer = []; blitzBisS = 0;
     hindernisse = []; hindernisseZeichnen();
@@ -1834,13 +2118,94 @@
     info('Ziel gelöscht');
   }
 
+  // Zwischenziele, die noch vor uns liegen. Ein erreichtes (positionNeu setzt
+  // `da`) darf keine Neuberechnung mehr zurueckholen.
+  function wegpunkte() {
+    return [standort].concat(stopps.filter(function (s) { return !s.da; })
+                                   .map(function (s) { return s.ort; }), [ziel]);
+  }
+
+  // Wie teuer das Profil kleine Strassen rechnet (`kleinmalus` in
+  // umfahrung.brf, ohne Angabe 2 = freie Fahrt). Liegt Stau an, muessen
+  // Seitenstrassen erreichbar bleiben: 1. Beim Schleichweg sind sie der
+  // Zweck: 0. Der Vergleichsweg durch den Stau rechnet wie bei freier Fahrt.
+  function kleinMalus(k, zonen) {
+    if (modus === 'rad' || k.profil) return '';
+    if (schleichErzwingen || k.schleich || k.marke === 'Schleichweg') return '&profile:kleinmalus=0';
+    return !k.durch && (zonen || feldwegeFrei) ? '&profile:kleinmalus=1' : '';
+  }
+
+  // Aus der Antwort des Rechners wird ein Vorschlag. Die Minuten bleiben
+  // ungerundet (seit v63): Gerundet galten zwei Wege als gleich schnell, die
+  // eine halbe Minute auseinanderlagen, und der Zufall entschied.
+  function wegAus(e) {
+    var f = e && e.geo && e.geo.features && e.geo.features[0];
+    if (!f || !f.geometry || !f.geometry.coordinates) return null;
+    var pr = f.properties || {};
+    return {
+      marke: e.marke, zusatz: e.zusatz,
+      koord: f.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }),
+      hinweise: pr.voicehints || [],
+      km: parseInt(pr['track-length'] || 0, 10) / 1000,
+      min: parseInt(pr['total-time'] || 0, 10) / 60,
+      auf: parseInt(pr['filtered ascend'] || 0, 10),
+      messages: pr.messages || null,
+      art: streckenArt(pr.messages)
+    };
+  }
+
+  // Eine einzelne Anfrage an den eigenen Rechner, ausserhalb der grossen
+  // Kette in route(): fuer die zweite Runde bei Stau und fuer „Andere Route“.
+  // Kommt nichts, gibt es eben einen Vorschlag weniger (null).
+  function wegHolen(punkte, k, zonen, ms) {
+    function frag(z) {
+      return hol(BROUTER_EIGEN + '?lonlats=' + punkte.map(function (p) { return p[1] + ',' + p[0]; }).join('|') +
+                 '&profile=' + (k.profil || EIGEN_PROFIL) + '&format=geojson&timode=2' + richtungFrage() +
+                 k.zusatz + kleinMalus(k, z) + wegeFrage() + z, ms);
+    }
+    return frag(zonen).then(function (r) {
+      if (r.status !== 400) return r;
+      return r.text().then(function (txt) { return /restricted area/i.test(txt) ? frag(nogosWeich(zonen)) : r; });
+    }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (g) { return g ? wegAus({ geo: g, marke: k.marke, zusatz: k.zusatz }) : null; })
+      .catch(function () { return null; });
+  }
+  // Wege-Schalter nur im Auto-Modus - das trekking-Profil kennt die
+  // Parameter nicht und BRouter bricht bei unbekannten Namen ab
+  function wegeFrage() {
+    return modus === 'rad' ? '' : (feldwegeFrei ? '&profile:feldwege_frei=1' : '') +
+                                  (schotterOk ? '&profile:schotter_ok=1' : '');
+  }
+  // Unterwegs die Fahrtrichtung mitgeben: sonst beginnt die Route nach
+  // einer Abweichung gern hinter dem Auto ("hinten herum"), ohne Ansage
+  // zum Wenden - und nach 40 s heisst es wieder "neu berechnet".
+  function richtungFrage() {
+    return ((fahrmodus || unterwegs) && kurs !== null && tempoKmh > 10) ? '&heading=' + Math.round(kurs) : '';
+  }
+
+  // Lohnt es sich, unterwegs wegen des Verkehrs umzusteigen? Verglichen wird
+  // der Rest der laufenden Route mit dem neuen Weg, beides samt gemessenem
+  // Stau und Zuschlag fuer kleine Strassen. Der neue muss spuerbar besser
+  // sein, sonst springt die Fuehrung bei jeder Schwankung hin und her.
+  // Ergebnis: gewonnene Minuten - oder null fuers Bleiben.
+  function umstiegsGewinn(alt, neu, preis) {
+    var pos = standort && alt && alt.koord === routePunkte ? lotAufStrecke(standort) : null;
+    if (!pos || pos.d > 100) return Infinity;                   // nicht mehr auf der alten
+    var ab = Math.max(0, pos.idx - 1);
+    var rest = restMinuten(alt, pos.s);
+    var bleiben = rest + stauVon(alt, ab, true) + preis * kleinRest(alt, pos.s);
+    if (bleiben - wahlWert(neu, preis) < Math.max(1.5, rest * 0.08)) return null;
+    return rest + stauVon(alt, ab) - neu.min - stauVon(neu);
+  }
+
   function route() {
-    if (!ziel) return;
+    if (!ziel || angekommen) return;
     if (!standort) { info('Warte auf Standort …'); return; }
+    angebotZu();
     var lauf = ++laeuft;
     info('Berechne Route …');
 
-    var punkte = [standort].concat(stopps.map(function (s) { return s.ort; }), [ziel]);
+    var punkte = wegpunkte();
     var ll = punkte.map(function (p) { return p[1] + ',' + p[0]; }).join('|');
     var nogosRoh = nogoParameter();        // zum Merken, womit gerechnet wurde
     var nogos = nogoParameter(false, punkte);
@@ -1854,10 +2219,11 @@
     // Auswahl - nur den besten Weg. Das spart drei Viertel der Anfragen und
     // war der eigentliche Grund fuer die Drosselung: sechs Anfragen bei
     // jeder Neuberechnung summieren sich auf einer Fahrt schnell zu Hunderten.
-    // Waehrend der Fahrt reicht der beste Weg - die Auswahl holt man sich
-    // bewusst ueber "Übersicht". Das spart drei Viertel der Anfragen.
-    var nurHaupt = !!(fahrmodus && varianten.length && !schleichErzwingen && !alternativenGewuenscht);
+    // Die Auswahl holt man sich bewusst ueber „Andere Route“ (routenAuswahl).
+    var nurHaupt = !!((fahrmodus || ausVerkehr) && varianten.length &&
+                      !schleichErzwingen && !alternativenGewuenscht);
     alternativenGewuenscht = false;
+    var bisher = varianten[variante] || null;      // worauf wir gerade fahren
 
     // Welcher Rechner? Siehe Erklaerung bei BROUTER_EIGEN. Scheitert der
     // erste, ruft sich route() mit `rechnerOhne` selbst noch einmal auf und
@@ -1871,6 +2237,14 @@
     var folge = (km <= EIGEN_WEIT ? ['eigen', 'fremd'] : ['fremd']).filter(function (r) {
       return !ohne[r] && jetzt >= (r === 'eigen' ? eigenPauseBis : brouterPauseBis);
     });
+    if (!folge.length && nurHaupt && ausVerkehr) {
+      // Kein Rechner da, der Staus umfahren kann: lieber auf der guten Route
+      // bleiben als auf die des Notlaufs wechseln. Die naechste Pruefung
+      // versucht es wieder.
+      info('Umfahrung gerade nicht berechenbar – deine Strecke bleibt');
+      stauSagen('Eine Umfahrung lässt sich gerade nicht berechnen.');
+      return;
+    }
     if (!folge.length) return osrmRoute(punkte, lauf);
     var eigen = folge[0] === 'eigen';
     // Weite Strecke (v59): BEIDE Rechner zugleich fragen, der erste gute Weg
@@ -1924,7 +2298,14 @@
           var treffer = kandidaten.filter(function (k) { return k.marke === wunsch; });
           kandidaten = treffer.length ? treffer : kandidaten.slice(0, 1);
         }
-      } else if (nurHaupt) kandidaten = kandidaten.slice(0, 1);
+      } else if (nurHaupt) {
+        // Selbst gewaehlter Weg, und jetzt daneben: seine eigene Anfrage noch
+        // einmal stellen, damit die Fuehrung auf ihn zurueckfindet statt auf
+        // den, den er gerade nicht wollte
+        var eigene = wunschFest && !ausVerkehr && bisher && bisher.zusatz;
+        kandidaten = !eigene ? kandidaten.slice(0, 1)
+          : [kandidaten[0], eigene === kandidaten[0].zusatz ? kandidaten[1] : { zusatz: eigene, marke: bisher.marke }];
+      }
       if (!nurHaupt && !radfahrt && (stadtmodusGilt(punkte) || schleichErzwingen)) {
         kandidaten.push({
           zusatz: '&alternativeidx=0&profile:vmax=' + STADT_VMAX, marke: 'Schleichweg'
@@ -1940,15 +2321,9 @@
         kandidaten.push({ zusatz: '&alternativeidx=0', marke: '', nogos: ohneStau,
                           durch: true });
       }
-      // Wege-Schalter nur im Auto-Modus - das trekking-Profil kennt die
-      // Parameter nicht und BRouter bricht bei unbekannten Namen ab
-      var wege = radfahrt ? '' :
-        (feldwegeFrei ? '&profile:feldwege_frei=1' : '') +
-        (schotterOk ? '&profile:schotter_ok=1' : '');
-      // Unterwegs die Fahrtrichtung mitgeben: sonst beginnt die Route nach
-      // einer Abweichung gern hinter dem Auto ("hinten herum"), ohne Ansage
-      // zum Wenden - und nach 40 s heisst es wieder "neu berechnet".
-      var richtung = (fahrmodus && kurs !== null && tempoKmh > 10) ? '&heading=' + Math.round(kurs) : '';
+      var wege = wegeFrage(), richtung = richtungFrage();
+      // Jetzt festhalten: auswaehlen() setzt den Schleichweg-Wunsch zurueck
+      kandidaten.forEach(function (k) { k.schleich = schleichErzwingen; });
       var zonenWeich = false;            // siehe nogosWeich()
       function hole(k, wo, ms, mild) {
         var eig = wo === 'eigen';
@@ -1960,7 +2335,8 @@
             var zonen = k.nogos != null ? k.nogos : nogos;
             return hol((eig ? BROUTER_EIGEN : BROUTER) + '?lonlats=' + ll +
                        '&profile=' + (k.profil || p) + '&format=geojson&timode=2' +
-                       richtung + k.zusatz + wege + (zonenWeich ? nogosWeich(zonen) : zonen), ms);
+                       richtung + k.zusatz + (p === ERSATZPROFIL ? '' : kleinMalus(k, zonen)) +
+                       wege + (zonenWeich ? nogosWeich(zonen) : zonen), ms);
           }
           var schonWeich = zonenWeich;
           return frag().then(function (r) {
@@ -1998,7 +2374,7 @@
               return null;
             }, function () { return null; });
           })
-          .then(function (g) { return g ? { geo: g, marke: k.marke, durch: k.durch } : null; })
+          .then(function (g) { return g ? { geo: g, marke: k.marke, zusatz: k.zusatz, durch: k.durch } : null; })
           .catch(function () {
             // Zeit abgelaufen oder kein Netz. Nur beim Hauptweg aussetzen -
             // eine verspaetete Variante ist kein Grund, den Rechner zu meiden.
@@ -2069,7 +2445,7 @@
             if (fremdFrei && k.zusatz.indexOf('avoid_motorways') >= 0) spaeter.push(hole(k, 'fremd', 20000));
             return null;
           }
-          if (radfahrt || dort.indexOf(k) >= 0) return hole(k, 'eigen', 15000);
+          if (radfahrt || nurHaupt || dort.indexOf(k) >= 0) return hole(k, 'eigen', 15000);
           if (fremdFrei) spaeter.push(hole(k, 'fremd', 10000));
           return null;
         })).then(function (r) {
@@ -2109,28 +2485,12 @@
         }
         profilNeuVersucht = false;
 
-        var wegAus = function (e) {
-          var f = e && e.geo && e.geo.features && e.geo.features[0];
-          if (!f || !f.geometry || !f.geometry.coordinates) return null;
-          var pr = f.properties || {};
-          return {
-            marke: e.marke,
-            koord: f.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }),
-            hinweise: pr.voicehints || [],
-            km: parseInt(pr['track-length'] || 0, 10) / 1000,
-            min: Math.round(parseInt(pr['total-time'] || 0, 10) / 60),
-            auf: parseInt(pr['filtered ascend'] || 0, 10),
-            messages: pr.messages || null,
-            art: streckenArt(pr.messages)
-          };
-        };
-        var roh = [];
-        vergleichsweg = null;
+        var roh = [], durchWeg = null;
         ergebnisse.forEach(function (e) {
           var v = wegAus(e);
           if (!v) return;
           // Der Weg mitten durch den Stau ist der Massstab fuer "X min gespart".
-          if (e.durch) vergleichsweg = { koord: v.koord, min: v.min };
+          if (e.durch) durchWeg = v;
           roh.push(v);
         });
         if (!roh.length) {
@@ -2138,91 +2498,163 @@
           return;
         }
 
-        ersatzfahne(false);
-        var luft = abstand(punkte[0], punkte[punkte.length - 1]) / 1000;
+        // Erst messen, dann waehlen (v63): Wo steckt gerade wie viel Zeit?
+        // Bis v62 kam der Verkehr 1,5 s NACH dem ersten Vorschlag dazu, und
+        // nur fuer den Weg, auf dem man schon war. Bei einer blossen
+        // Abweichung unterwegs zaehlt die Geschwindigkeit - dort holt
+        // umgebungNachladen() die Messung nach.
         var erzwungen = schleichErzwingen;      // auswaehlen() setzt es zurueck
-        varianten = auswaehlen(verschiedene(roh), luft);
-        // Waehrend der Fahrt nur der beste Weg - der Vergleichsweg durch den
-        // Stau war nur zum Abwaegen da.
-        if (nurHaupt) varianten = varianten.slice(0, 1);
-        if (varianten.length > 1) auswahlBis = Date.now() + 25000;
-        gerechneteNogos = nogosRoh;
-
-        // Zur zuletzt selbst gewaehlten Art zurueckfinden: erst gleiche Marke
-        // (Schleichweg bleibt Schleichweg), sonst aehnliche Laenge.
-        variante = 0;
-        if (variantenWunsch && varianten.length > 1) {
-          var treffer = -1;
-          varianten.forEach(function (v, i) {
-            if (treffer < 0 && (v.marke || '') === variantenWunsch.marke) treffer = i;
-          });
-          if (treffer < 0) {
-            var beste = Infinity;
-            varianten.forEach(function (v, i) {
-              var d = Math.abs(v.km - variantenWunsch.km);
-              if (d < beste) { beste = d; treffer = i; }
+        return (roh.length > 1 || !nurHaupt || ausVerkehr ? wegeMessen(roh) : Promise.resolve(false))
+          .then(function (da) {
+            // Zweite Runde: Der beste Weg steckt fest. Alle gemessenen Staus
+            // als teure Stellen mitgeben und aussen herum suchen lassen.
+            if (!da || lauf !== laeuft || erzwungen || km > EIGEN_NAH ||
+                (nurHaupt && !ausVerkehr) || Date.now() < eigenPauseBis) return;
+            var bester = verschiedene(roh.slice())[0];
+            if (stauVon(bester) < grenzMinuten(bester.min) || !stausMerken(roh)) return;
+            if (!nurHaupt) info('Stau auf der Strecke – suche eine Umfahrung …');
+            nogosRoh = nogoParameter();
+            var zonen = nogoParameter(false, punkte);
+            return Promise.all((nurHaupt ? [0] : [0, 1]).map(function (nr) {
+              return wegHolen(punkte, { zusatz: '&alternativeidx=' + nr, marke: '' }, zonen, 8000);
+            })).then(function (mehr) {
+              mehr = mehr.filter(Boolean);
+              return wegeMessen(mehr).then(function () {
+                if (!durchWeg) durchWeg = bester;
+                roh = roh.concat(mehr);
+              });
             });
+          })
+          .then(function () { if (lauf === laeuft) return uebernehmen(); });
+
+        function uebernehmen() {
+          ersatzfahne(false);
+          var luft = abstand(punkte[0], punkte[punkte.length - 1]) / 1000;
+          var preis = kleinPreis(roh);
+          // Auch wenn schon die erste Runde am Stau vorbeifuehrt: Massstab
+          // fuer „gespart“ ist der Weg, den man sonst gefahren waere
+          if (!durchWeg && !radfahrt && !erzwungen) {
+            var normal = normalWeg(roh);
+            if (stauVon(normal) >= 1.5) durchWeg = normal;
           }
-          if (treffer >= 0) variante = treffer;
-        }
-        variantenWaehlen(variante);
-        // Fuehrt der gewaehlte Weg trotz Stau weiter hindurch, weil jeder
-        // Umweg laenger dauert, das auch sagen - sonst wartet man nach
-        // "Ich suche eine Umfahrung" vergeblich auf eine.
-        if (ausVerkehr && stauAufRoute() >= schwelle) {
-          letzterText = '';
-          sagen('Umfahrung lohnt sich nicht, ich bleibe auf der Strecke.');
-          uhrEreignis('stau', { kennung: uhrFahrt + '-bleibt', text: 'Umfahrung lohnt sich nicht' });
-        } else if (ausVerkehr && sperren.some(istAuto)) {
-          uhrEreignis('umfahrung', { kennung: uhrFahrt + '-umfahrung',
-                                     text: 'Umfahrung' + gespartText() });
-        }
-        // Kennungen und Blitzer fuer den Weg, der wirklich gefahren wird
-        umgebungNachladen(varianten[variante]);
-        if (routeSatz) { info(routeSatz); routeSatz = ''; }
-        ausweichPruefen(!ergebnisse.spaeter);
-        if (lauf !== laeuft) return;           // Umfahrung verworfen, es rechnet schon neu
+          var liste = auswaehlen(verschiedene(roh), luft);
+          gerechneteNogos = nogosRoh;
+          // Selbst gewaehlten Weg wiederfinden: der ihm aehnlichste gewinnt,
+          // solange er nicht unvernuenftig viel laenger dauert
+          if (nurHaupt && wunschFest && !ausVerkehr && bisher && liste.length > 1) {
+            var vorn = rasterMenge(bisher.koord.slice(Math.max(0, lotIdx - 1))), knapp = zeit(liste[0]) * 1.3;
+            var nah2 = liste.filter(function (v) { return zeit(v) <= knapp; }).map(function (v) {
+              return { v: v, deckt: ueberdeckung(vorn, rasterMenge(v.koord)) };
+            }).sort(function (a, b) { return b.deckt - a.deckt; })[0];
+            if (nah2 && nah2.deckt >= 0.5) liste = [nah2.v];
+          }
+          // Waehrend der Fahrt nur der beste Weg - der Vergleichsweg durch den
+          // Stau war nur zum Abwaegen da.
+          if (nurHaupt) liste = liste.slice(0, 1);
+          if (nurHaupt && ausVerkehr) {
+            var gewinn = umstiegsGewinn(bisher, liste[0], preis);
+            if (gewinn === null) {
+              // Bleiben. Nichts anfassen: keine neue Fuehrung, keine Ansage doppelt
+              info(stauAufRoute() ? 'Umfahrung lohnt sich nicht – deine Strecke bleibt die schnellste'
+                                  : 'Verkehr geprüft – deine Strecke bleibt');
+              if (stauSatzMin >= 4) uhrEreignis('stau', { kennung: uhrFahrt + '-bleibt', text: 'Umfahrung lohnt sich nicht' });
+              stauSagen('Die Strecke bleibt die schnellste.');
+              stoerfahne();
+              return;
+            }
+            var min = Math.round(gewinn);
+            stauSagen(isFinite(gewinn) && min >= 1
+              ? 'Neue Route, ' + (min === 1 ? 'eine Minute' : min + ' Minuten') + ' schneller.'
+              : 'Neue Route.', true);
+            // Was er selbst gewaehlt hatte, steckt jetzt im Stau - ab hier fuehrt
+            // wieder die Automatik
+            wunschFest = null; variantenWunsch = null;
+          }
+          varianten = liste;
+          vergleichsweg = durchWeg;
+          if (varianten.length > 1) auswahlBis = Date.now() + 25000;
 
-        // Zusatz-Varianten von brouter.de nachtragen. Der gewaehlte Weg bleibt
-        // derselbe (kein neues Zeichnen der Fuehrung, keine Ansage) - es kommen
-        // nur Vorschlaege dazu. Passt der gewaehlte Weg nicht mehr unter die
-        // besten drei, bleibt alles, wie es ist.
-        if (ergebnisse.spaeter) ergebnisse.spaeter.then(function (mehr) {
-          if (lauf !== laeuft || nurHaupt) return;
-          var gewaehlt = varianten[variante];
-          if (!gewaehlt) return;
-          var dazu = [];
-          mehr.forEach(function (e) {
-            var v = wegAus(e);
-            if (!v) return;
-            v.raster = rasterMenge(v.koord);
-            var doppelt = varianten.concat(dazu).some(function (r) {
-              return ueberdeckung(v.raster, r.raster || (r.raster = rasterMenge(r.koord))) > 0.9;
+          // Zur zuletzt selbst gewaehlten Art zurueckfinden: erst gleiche Marke
+          // (Schleichweg bleibt Schleichweg), sonst aehnliche Laenge.
+          variante = 0;
+          if (variantenWunsch && varianten.length > 1) {
+            var treffer = -1;
+            varianten.forEach(function (v, i) {
+              if (treffer < 0 && (v.marke || '') === variantenWunsch.marke) treffer = i;
             });
-            if (!doppelt) dazu.push(v);
+            if (treffer < 0) {
+              var beste = Infinity;
+              varianten.forEach(function (v, i) {
+                var d = Math.abs(v.km - variantenWunsch.km);
+                if (d < beste) { beste = d; treffer = i; }
+              });
+            }
+            if (treffer >= 0) variante = treffer;
+          }
+          variantenWaehlen(variante);
+          // Gleich zu Beginn um einen Stau herumgefuehrt: einmal sagen, warum es
+          // nicht die gewohnte Strecke ist
+          var gewaehlter = varianten[variante];
+          if (!nurHaupt && !erzwungen && durchWeg && durchWeg !== gewaehlter && sprache &&
+              stauVon(durchWeg) - stauVon(gewaehlter) >= 1.5) {
+            sagen('Stau auf der Hauptstrecke, ich fahre außen herum.');
+          }
+          if (ausVerkehr && sperren.some(istAuto)) {
+            uhrEreignis('umfahrung', { kennung: uhrFahrt + '-umfahrung',
+                                       text: 'Umfahrung' + gespartText() });
+          }
+          // Kennungen und Blitzer fuer den Weg, der wirklich gefahren wird
+          umgebungNachladen(varianten[variante]);
+          stoerfahne();
+          if (routeSatz) { info(routeSatz); routeSatz = ''; }
+          ausweichPruefen(!ergebnisse.spaeter);
+          if (lauf !== laeuft) return;           // Umfahrung verworfen, es rechnet schon neu
+
+          // Zusatz-Varianten von brouter.de nachtragen. Der gewaehlte Weg bleibt
+          // derselbe (kein neues Zeichnen der Fuehrung, keine Ansage) - es kommen
+          // nur Vorschlaege dazu. Passt der gewaehlte Weg nicht mehr unter die
+          // besten drei, bleibt alles, wie es ist.
+          if (ergebnisse.spaeter) ergebnisse.spaeter.then(function (mehr) {
+            if (lauf !== laeuft || nurHaupt) return;
+            var gewaehlt = varianten[variante];
+            if (!gewaehlt) return;
+            var dazu = [];
+            mehr.forEach(function (e) {
+              var v = wegAus(e);
+              if (!v) return;
+              v.raster = rasterMenge(v.koord);
+              var doppelt = varianten.concat(dazu).some(function (r) {
+                return ueberdeckung(v.raster, r.raster || (r.raster = rasterMenge(r.koord))) > 0.9;
+              });
+              if (!doppelt) dazu.push(v);
+            });
+            if (dazu.length) return wegeMessen(dazu).then(function () { return dazu; });
+          }).then(function (dazu) {
+            var gewaehlt = varianten[variante];
+            if (!dazu || lauf !== laeuft || !gewaehlt) return;
+            schleichErzwingen = erzwungen;
+            var neu = auswaehlen(verschiedene(varianten.concat(dazu)), luft);
+            var wo = neu.indexOf(gewaehlt);
+            var gleich = neu.length === varianten.length &&
+                         neu.every(function (v) { return varianten.indexOf(v) >= 0; });
+            if (wo < 0 || gleich) return;
+            var vorher = varianten.length;
+            varianten = neu;
+            variante = wo;
+            if (vorher < 2 && varianten.length > 1) auswahlBis = Date.now() + 25000;
+            routenZeichnen();
+            variantenZeigen();
+          }).catch(function () {}).then(function () {
+            if (lauf === laeuft) ausweichPruefen(true);
           });
-          if (!dazu.length) return;
-          schleichErzwingen = erzwungen;
-          var neu = auswaehlen(verschiedene(varianten.concat(dazu)), luft);
-          var wo = neu.indexOf(gewaehlt);
-          var gleich = neu.length === varianten.length &&
-                       neu.every(function (v) { return varianten.indexOf(v) >= 0; });
-          if (wo < 0 || gleich) return;
-          var vorher = varianten.length;
-          varianten = neu;
-          variante = wo;
-          if (vorher < 2 && varianten.length > 1) auswahlBis = Date.now() + 25000;
-          routenZeichnen();
-          variantenZeigen();
-        }).catch(function () {}).then(function () {
-          if (lauf === laeuft) ausweichPruefen(true);
-        });
+        }
       });
     });
     // Ohne diesen Fang klebt die Statuszeile bei einem Fehler irgendwo in der
     // Kette fuer immer auf "Berechne Route ...".
     if (kette && kette.catch) kette.catch(function () {
       if (lauf !== laeuft) return;
+      stauSagen('');
       info('Route konnte nicht berechnet werden – nochmal versuchen');
     });
   }
@@ -2389,7 +2821,7 @@
             hinweise: [],
             osrmSteps: rt.legs.reduce(function (a, l) { return a.concat(l.steps || []); }, []),
             km: rt.distance / 1000,
-            min: Math.round(rt.duration / 60),
+            min: rt.duration / 60,
             messages: null,
             art: { wohn: 0, anlieger: 0, gesamt: 0 },
             marke: ''
@@ -2463,8 +2895,9 @@
    * wirklich dieselbe Strecke - bei 80 % wären auch die beiden echten
    * Alternativen verschwunden, und es blieb nur ein Vorschlag übrig. */
   function verschiedene(liste) {
-    // Nach Fahrzeit samt Stau - siehe zeit()
-    liste.sort(function (a, b) { return zeit(a) - zeit(b); });
+    // Nach Fahrzeit samt Stau plus Zuschlag fuer kleine Strassen - siehe wahlWert()
+    var preis = kleinPreis(liste);
+    liste.sort(function (a, b) { return wahlWert(a, preis) - wahlWert(b, preis); });
     var raus = [];
     liste.forEach(function (v) {
       v.raster = rasterMenge(v.koord);
@@ -2506,25 +2939,30 @@
         if (j > 0) tags[p.slice(0, j)] = p.slice(j + 1);
       });
       var hw = tags.highway || '';
-      if (hw === 'residential' || hw === 'living_street' ||
-          hw === 'service' || hw === 'unclassified') art.wohn += d;
+      if (hw === 'residential' || hw === 'living_street' || hw === 'service' ||
+          hw === 'unclassified' || hw === 'track' || hw === 'road') art.wohn += d;
       if (tags.access === 'destination' || tags.motor_vehicle === 'destination' ||
           tags.motorcar === 'destination' || tags.vehicle === 'destination') art.anlieger += d;
     }
     return art;
   }
 
+  function dauerVon(v) { return Math.round(v.min + stauVon(v)); }
   function variantenZeigen() {
-    var leiste = $('varianten');
-    if (varianten.length < 2) { leiste.hidden = true; leiste.innerHTML = ''; return; }
+    var leiste = $('varianten'), liste = angebot ? angebot.liste : varianten;
+    if (liste.length < 2) { leiste.hidden = true; leiste.innerHTML = ''; return; }
     leiste.hidden = false;
     leiste.innerHTML = '';
-    var schnellste = varianten.reduce(function (a, c) { return zeit(c) < zeit(a) ? c : a; });
-    var kuerzeste = varianten.reduce(function (a, c) { return c.km < a.km ? c : a; });
-    varianten.forEach(function (v, i) {
+    // Verglichen wird, was auf den Kacheln steht: ganze Minuten
+    var schnellste = liste.reduce(function (a, c) { return dauerVon(c) < dauerVon(a) ? c : a; });
+    var kuerzeste = liste.reduce(function (a, c) { return c.km < a.km ? c : a; });
+    liste.forEach(function (v, i) {
       var b = document.createElement('button');
-      var etikett = v.marke ? v.marke
-                  : (v === schnellste ? 'schnell' : (v === kuerzeste ? 'kurz' : 'Alternative'));
+      // Steht vorn nicht der schnellste, dann weil er weniger durch
+      // Wohngebiete fuehrt (wahlWert) - das heisst hier „empfohlen“
+      var etikett = v.jetzt ? 'deine Route' : v.marke ? v.marke
+                  : v === schnellste ? 'schnell' : !i && !angebot ? 'empfohlen'
+                  : v === kuerzeste ? 'kurz' : 'Alternative';
       // Immer eine Zusatzzeile - sonst sind die Kacheln verschieden hoch und
       // die dritte wirkt unfertig
       var zusatz = '<span class="klein">' + (modus === 'rad'
@@ -2532,15 +2970,17 @@
         : (v.art.wohn / 1000).toFixed(1).replace('.', ',') + ' km Nebenstr.') + '</span>';
       // Fahrzeit samt Stau auf diesem Weg - sonst wirkt der Weg mitten durch
       // den Stau auf der Kachel schneller als die Umfahrung
-      var dauer = Math.round(v.min + stauAuf(v.koord));
+      var dauer = dauerVon(v);
       // Die Dauer gross - danach entscheidet man; Ankunft und Laenge darunter
       b.innerHTML = '<b>' + (etikett || 'Weg') + '</b>' +
                     '<span class="v-dauer">' + dauer + '<small> min</small></span>' +
                     '<span class="v-an">an ' + uhrzeit(dauer) + ' · ' +
                     v.km.toFixed(1).replace('.', ',') + ' km</span>' + zusatz;
-      if (i === variante) b.className = 'gewaehlt';
-      b.onclick = function () {
+      if (angebot ? v.jetzt : i === variante) b.className = 'gewaehlt';
+      else if (angebot) { b.style.borderColor = WAHL_FARBEN[i]; b.firstChild.style.color = WAHL_FARBEN[i]; }
+      b.onclick = angebot ? function () { angebotNehmen(v); } : function () {
         variantenWunsch = { marke: v.marke || '', km: v.km };
+        wunschFest = { stau: stauVon(v, 0, true) };
         // Gewaehlt ist gewaehlt: beim Fahren verschwinden die anderen bald
         auswahlBis = Date.now() + 8000;
         variantenWaehlen(i);
@@ -2552,13 +2992,132 @@
     });
   }
 
+  /* ------------------------------------------- „Andere Route“ unterwegs */
+  // Jederzeit neu waehlen (v63, Florian 30.12.2026: „auch mittendrin mal, wenn
+  // ich doch nochmal anders fahren möchte“): bis zu drei wirklich verschiedene
+  // Wege vom jetzigen Standort in Fahrtrichtung, je mit Fahrzeit samt
+  // gemessenem Stau. Gefuehrt wird weiter auf der alten Route - mit eigenem
+  // Zaehler (angebotLauf), damit die Suche keine Neuberechnung verdraengt.
+  // Erst ein Tipp auf eine Kachel wechselt. Gibt es keine drei sinnvollen
+  // Wege, stehen weniger da.
+  var ANGEBOT_ZEIT = 45000;
+  // Was von der laufenden Route noch vor uns liegt, als Vorschlag
+  function restWeg() {
+    var v = varianten[variante], pos = lotAufStrecke(standort);
+    if (!v || !pos || pos.d > 150) return null;
+    var ganz = kumWeg[kumWeg.length - 1] || 1, teil = 1 - pos.s / ganz;
+    return { jetzt: true, marke: '', koord: [standort].concat(v.koord.slice(pos.idx)),
+             km: (ganz - pos.s) / 1000, min: restMinuten(v, pos.s),
+             art: { wohn: kleinRest(v, pos.s) * 1000 }, auf: Math.round((v.auf || 0) * teil) };
+  }
+  function routenAuswahl() {
+    if (angebot) { angebotZu(); info('Deine Route bleibt'); return; }
+    if (!ziel || !standort || !routePunkte.length || angekommen) return;
+    var rest = restWeg();
+    if (!rest) { info('Gerade abseits der Route – gleich noch einmal'); return; }
+    var lauf = ++angebotLauf, punkte = wegpunkte(), luft = 0;
+    for (var i = 1; i < punkte.length; i++) luft += abstand(punkte[i - 1], punkte[i]) / 1000;
+    if (luft > EIGEN_WEIT || Date.now() < eigenPauseBis) { info('Andere Wege sind gerade nicht abrufbar'); return; }
+    routenKnopf('Suche …');
+    info('Suche andere Wege …');
+    var fragen = modus === 'rad'
+      ? RAD_PROFILE.map(function (p) { return { zusatz: '&alternativeidx=0', marke: p.marke, profil: p.profil }; })
+      : ['&alternativeidx=0', '&alternativeidx=1', '&alternativeidx=2', '&alternativeidx=0&profile:avoid_motorways=1']
+          .map(function (z) { return { zusatz: z, marke: '' }; });
+    // Weit weg kostet jede Anfrage den kleinen Server Sekunden
+    if (luft > 40) fragen.splice(modus === 'rad' ? 1 : 2, modus === 'rad' ? 9 : 1);
+    if (modus !== 'rad' && stadtmodusGilt(punkte)) {
+      fragen.push({ zusatz: '&alternativeidx=0&profile:vmax=' + STADT_VMAX, marke: 'Schleichweg' });
+    }
+    var zonen = nogoParameter(false, punkte);
+    Promise.all(fragen.map(function (k) { return wegHolen(punkte, k, zonen, luft > EIGEN_NAH ? 35000 : 12000); }))
+      .then(function (neue) {
+        neue = neue.filter(Boolean);
+        return wegeMessen([rest].concat(neue)).then(function () { return neue; });
+      })
+      .then(function (neue) {
+        if (lauf !== angebotLauf || !ziel || angekommen) return;
+        routenKnopf('');
+        var bisher = rasterMenge(rest.koord), jetzt = zeit(rest);
+        var andere = verschiedene(neue.filter(function (v) {
+          return ueberdeckung(rasterMenge(v.koord), bisher) <= 0.9;
+        }));
+        andere = (andere.length ? plausibel(andere, luft) : []).filter(function (v) {
+          return zeit(v) <= Math.min(jetzt * 1.5 + 2, jetzt + 20);
+        }).slice(0, 2);
+        if (!andere.length) { info('Kein sinnvoller anderer Weg – deine Route bleibt'); return; }
+        angebot = { liste: [rest].concat(andere), bis: Date.now() + ANGEBOT_ZEIT, folgte: folgen };
+        folgenSetzen(false);
+        routenKnopf('Zurück');
+        info('Weg antippen – sonst bleibt deine Route');
+        variantenZeigen();
+        routenZeichnen();
+        naviModusPruefen();
+        angebotAnsehen();
+      })
+      .catch(function (e) {
+        if (window.console) console.error(e);
+        if (lauf !== angebotLauf) return;
+        routenKnopf('');
+        info('Andere Wege sind gerade nicht abrufbar');
+      });
+  }
+  // Alle Wege ins freie Stueck Karte zwischen Banner und Tafel ruecken
+  function angebotAnsehen() {
+    var b = new maplibregl.LngLatBounds();
+    angebot.liste.forEach(function (v) { v.koord.forEach(function (p) { b.extend(m(p)); }); });
+    var hoch = window.innerHeight, oben = $('banner').hidden ? 0 : $('banner').getBoundingClientRect().bottom;
+    var unten = hoch - $('tafel').getBoundingClientRect().top;
+    var frei = hoch - oben - unten;
+    karte.fitBounds(b, { bearing: 0, pitch: 0, duration: 700, padding: frei < 160 ? 20
+      : { top: oben + 24, bottom: unten + 24, left: 36, right: 76 } });
+  }
+  function angebotZu() {
+    angebotLauf++;                        // eine laufende Suche gilt nicht mehr
+    routenKnopf('');
+    if (!angebot) return;
+    var folgte = angebot.folgte;
+    angebot = null;
+    variantenZeigen();
+    routenZeichnen();
+    naviModusPruefen();
+    if (folgte) folgenSetzen(true);
+  }
+  function angebotNehmen(v) {
+    angebotZu();
+    if (v.jetzt) {
+      // Ausdruecklich behalten zaehlt wie gewaehlt
+      wunschFest = { stau: stauVon(v, 0, true) };
+      info('Deine Route bleibt');
+      return;
+    }
+    laeuft++;                             // eine laufende Neuberechnung ist ueberholt
+    clearTimeout(bremsTimer); bremsTimer = null;
+    varianten = [v];
+    vergleichsweg = null;
+    auswahlBis = 0;
+    variantenWunsch = { marke: v.marke || '', km: v.km };
+    wunschFest = { stau: stauVon(v, 0, true) };
+    variantenWaehlen(0);
+    naviModusPruefen();
+    umgebungNachladen(v);
+    // Waehrend der Auswahl weitergefahren und schon daneben: vom jetzigen
+    // Ort aus neu, moeglichst auf denselben Weg
+    if (standort && abstandZurRoute(standort) > 70) { letzteNeu = Date.now(); route(); }
+  }
+  function routenKnopf(text) {
+    var k = $('k-routen');
+    k.innerHTML = text || 'Andere<br>Route';
+    k.classList.toggle('zurueck', !!text);
+  }
+
   // Sobald die Fahrt mit dem gewaehlten Weg laeuft, verschwinden die anderen
   // Vorschlaege (Linien und Kacheln) - vorher blieben alle drei bis zum Ziel
   // stehen. Nach einer Neuberechnung mit Auswahl (Stau!, Übersicht) duerfen
   // sie fuer auswahlBis wieder erscheinen. In der Übersicht (Folgen aus)
   // bleibt alles stehen, dort wird ja gerade verglichen.
   function alternativenRaeumen() {
-    if (varianten.length < 2 || !fahrmodus || tempoKmh < 12 || Date.now() < auswahlBis) return;
+    if (angebot || varianten.length < 2 || !fahrmodus || tempoKmh < 12 || Date.now() < auswahlBis) return;
     varianten = [varianten[variante]];
     variante = 0;
     routenZeichnen();
@@ -2574,10 +3133,7 @@
     routenZeichnen();
 
     routePunkte = v.koord;
-    kumWeg = [0];
-    for (var ki = 1; ki < v.koord.length; ki++) {
-      kumWeg.push(kumWeg[ki - 1] + abstand(v.koord[ki - 1], v.koord[ki]));
-    }
+    kumWeg = kumVon(v);
     abschnitte = strassenArten(v);
     strassenLauf = null;                  // Namen kommen mit spurenAnheften
     limitAktuell = null; limitGesagt = null;
@@ -2607,16 +3163,18 @@
         }
       }
     });
-    if (modus === 'auto') spurenAnheften([standort || v.koord[0]].concat(stopps.map(function (sp) { return sp.ort; }), [ziel || v.koord[v.koord.length - 1]]));
+    if (modus === 'auto') spurenAnheften(standort && ziel ? wegpunkte() : [v.koord[0], v.koord[v.koord.length - 1]]);
 
     variantenZeigen();
     var zusatz = '';
     if (v.art.wohn > 400) zusatz += ' · ' + (v.art.wohn / 1000).toFixed(1).replace('.', ',') + ' km kleine Straßen';
     if (v.art.anlieger > 100) zusatz += ' · ' + (v.art.anlieger / 1000).toFixed(1).replace('.', ',') + ' km Anlieger';
     var stau = stauAufRoute();
-    info('→ ' + (zielName || 'Ziel').split(',')[0] + ' · an ' + uhrzeit(v.min + stau) +
-         ' · ' + (v.min + stau) + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
-         ' · ' + v.km.toFixed(1).replace('.', ',') + ' km' + zusatz);
+    var dauer = dauerVon(v);
+    // Ankunft zuerst: neben den Knoepfen ist hochkant nur fuer zwei kurze Zeilen Platz
+    info('an ' + uhrzeit(dauer) + ' · ' + dauer + ' min' + (stau ? ' (+' + stau + ' Stau)' : '') +
+         ' · ' + v.km.toFixed(1).replace('.', ',') + ' km' + zusatz +
+         ' → ' + (zielName || 'Ziel').split(',')[0]);
     if (standort) bannerAktualisieren(standort);
     naviMelden();
   }
@@ -2644,6 +3202,38 @@
   }
 
   /* ------------------------------------------------------- Fahrtdaten live */
+  // Fahrzeit (ohne Stau) ab Meter `s` der Strecke. BRouter liefert je
+  // Abschnitt die aufgelaufene Zeit mit: Der Rest einer Fahrt, die im Ort
+  // endet, dauert laenger, als der Kilometeranteil vermuten laesst.
+  function zeitProfil(v) {
+    if (v.zeitProfil !== undefined) return v.zeitProfil;
+    v.zeitProfil = null;
+    var kopf = v.messages && v.messages[0];
+    if (!kopf || v.messages.length < 3) return null;
+    var iD = kopf.indexOf('Distance'), iT = kopf.indexOf('Time');
+    if (iD < 0 || iT < 0) return null;
+    var p = [[0, 0]], weg = 0, vorher = 0, auf = 0;
+    for (var i = 1; i < v.messages.length; i++) {
+      weg += parseFloat(v.messages[i][iD]) || 0;
+      var t = parseFloat(v.messages[i][iT]) || 0;
+      if (t < vorher) auf += vorher;      // mit Zwischenziel beginnt die Zaehlung neu
+      vorher = t;
+      p.push([weg, auf + t]);
+    }
+    if (weg > 0 && auf + vorher > 0) v.zeitProfil = p;
+    return v.zeitProfil;
+  }
+  function restMinuten(v, s) {
+    var kum = kumVon(v), ganz = kum[kum.length - 1] || 1;
+    var teil = Math.max(0, Math.min(1, s / ganz)), p = zeitProfil(v);
+    if (!p) return v.min * (1 - teil);
+    var ende = p[p.length - 1], soll = teil * ende[0], i = 1;
+    while (i < p.length - 1 && p[i][0] < soll) i++;
+    var a = p[i - 1], b = p[i];
+    var t = a[1] + (b[0] > a[0] ? (soll - a[0]) / (b[0] - a[0]) : 1) * (b[1] - a[1]);
+    return v.min * (1 - t / ende[1]);
+  }
+
   // Waehrend der Fahrt zaehlen Restzeit und Ankunft runter. Die Statuszeile
   // wird nur ueberschrieben, wenn dort seit ein paar Sekunden nichts Neues
   // steht - Meldungen wie "Stau voraus" sollen erst gelesen werden koennen.
@@ -2655,7 +3245,7 @@
     var rest = gesamt - pos.s;
     var v = varianten[variante];
     if (!v || rest < 30) return;
-    var restMin = v.min * rest / Math.max(gesamt, 1);
+    var restMin = restMinuten(v, pos.s);
     // Nur der Stau, der noch vor einem liegt - durchfahrener kostet nichts mehr
     var stau = stauAufRoute(Math.max(0, pos.idx - 1));
     // Einzelne Teile, damit der Navimodus Ankunft und Rest gross zeigen kann (v53,
@@ -2717,7 +3307,7 @@
 
   function tempoEcke(ll) {
     var ecke = $('tempoecke');
-    if (!routePunkte.length || !ziel) { ecke.hidden = true; return; }
+    if (!routePunkte.length || !ziel || angekommen) { ecke.hidden = true; return; }
     ecke.hidden = false;
     var jetzt = $('tempojetzt');
     jetzt.textContent = tempoKmh > 2 ? Math.round(tempoKmh) : '–';
@@ -3177,6 +3767,72 @@
     return null;
   }
 
+  /* ------------------------------------------------- Ankunft und Beenden */
+  // Ziel erreicht: Ab hier wird nichts mehr gerechnet, gemessen oder
+  // angesagt - wer noch einen Parkplatz sucht, hoert kein „Route wird neu
+  // berechnet“. Karte und Standort laufen weiter, bis er „Beenden“ tippt
+  // (v63, Florian 30.12.2026) oder wieder wegfaehrt.
+  var ZIEL_NAH = 150, ZIEL_WEG = 2000;
+  function ankommen() {
+    gesagt.ziel = true;
+    angekommen = true;
+    laeuft++;                             // laufende Rechnung verwerfen
+    clearTimeout(bremsTimer); bremsTimer = null; stauSatz = '';
+    angebotZu();
+    sagen('Ziel erreicht');
+    merken('fahrt', '');
+    uhrZiel();
+    $('blitzfahne').hidden = true; $('stoerfahne').hidden = true;
+    tempoEcke(standort);
+    info('Ziel erreicht');
+    // Die Sprachfuehrung der iPhone-App erst nach dem letzten Satz abmelden
+    setTimeout(function () { if (angekommen) naviMelden(); }, 4000);
+    endeKnopf();
+  }
+  function nachAnkunft(ll) {
+    if (ziel && abstand(ll, ziel) > ZIEL_WEG) fahrtBeenden(true);
+  }
+  // Der grosse Knopf kommt schon kurz vor dem Ziel: Wer 100 m vorher einen
+  // Parkplatz findet, soll nicht bis vor die Tuer fahren muessen.
+  function endeKnopf() {
+    var nah = !!(ziel && routePunkte.length && (angekommen ||
+      (standort && abstand(standort, ziel) < ZIEL_NAH && wegpunkte().length < 3)));
+    $('k-ende').hidden = !nah;
+    document.body.classList.toggle('amziel', nah);
+  }
+  // EIN Weg fuer den grossen Knopf und „Fahrt beenden“ im Menue: Ziel weg,
+  // Ansagen, Verkehrstakt, Uhr und gemerkte Fahrt aus (zielLoeschen), dazu
+  // Standort und Bildschirm-Wachhalten. Beendet er mitten in der Fahrt (Weg
+  // bekannt), bleibt der Standort an - daran haengt der Blitzerwarner.
+  function fahrtBeenden(faehrtWeiter) {
+    var amZiel = !$('k-ende').hidden;
+    schweigen();
+    stopps = []; stoppMarkenZeichnen(); stoppListeZeichnen();
+    zielLoeschen();
+    if (!faehrtWeiter && (amZiel || tempoKmh < 15)) {
+      ruhe = true;
+      if (gpsId !== null) { try { navigator.geolocation.clearWatch(gpsId); } catch (e) {} gpsId = null; }
+      wachLassen();
+      tempoKmh = 0;
+      $('gpsfahne').hidden = true;
+      folgenSetzen(false);
+      naviMelden();
+    }
+    endeKnopf();
+    info('Fahrt beendet');
+  }
+  // Weiter geht es mit einem neuen Ziel, mit „Folgen“ oder wenn die App
+  // wieder nach vorn kommt
+  function ruheEnde() {
+    if (!ruhe) return;
+    ruhe = false;
+    if (Date.now() - letzteMeldung > 30000) standort = null;    // steht vielleicht laengst woanders
+    gpsGut = null;
+    letzteMeldung = Date.now();
+    standortStarten();
+    wachHolen();
+  }
+
   function bannerAktualisieren(ll) {
     var banner = $('banner');
     if (!ziel || !routePunkte.length) { uhrAnzeige = null; banner.hidden = true; return; }
@@ -3206,7 +3862,12 @@
 
     var zumZiel = abstand(ll, ziel);
     banner.hidden = false;
-    if (zumZiel < 60) {
+    // Am Ziel ist, wer davor steht - oder am Ende der Strecke (Haus in der
+    // Fussgaengerzone, Parkplatz daneben). Fuehrt die Strecke nur am Ziel
+    // vorbei, weil vorher noch ein Zwischenziel kommt, gilt es nicht.
+    var streckeRest = aufStrecke ? Math.max(0, kumWeg[kumWeg.length - 1] - pos.s) : Infinity;
+    if (zumZiel < 60 ? streckeRest < 300 || (tempoKmh < 8 && wegpunkte().length < 3)
+                     : streckeRest < 25 && zumZiel < 250) {
       banner.classList.add('gleich');
       $('banner-pfeil').textContent = '🏁'; $('banner-pfeil').className = '';
       $('banner-pfeil').style.transform = 'none';
@@ -3214,7 +3875,7 @@
       $('banner-anweisung').textContent = zielName.split(',')[0] || 'erreicht';
       ['banner-strasse', 'banner-danach', 'banner-spuren', 'banner-aktuell'].forEach(function (id) { $(id).hidden = true; });
       uhrAnzeige = null;
-      if (!gesagt.ziel) { gesagt.ziel = true; sagen('Ziel erreicht'); merken('fahrt', ''); uhrZiel(); }
+      if (!gesagt.ziel) ankommen();
       return;
     }
 
@@ -3372,7 +4033,9 @@
       var n = window.funkNativ.navi;
       // Ohne Ansage bleibt die App nur dabei, wenn die Uhr vibrieren soll UND eine
       // Strecke da ist - ohne Ziel liefe sonst das GPS im Hintergrund fuer nichts.
-      if (!sprache && !(uhrAktiv() && ziel && routePunkte.length)) { n.ende().catch(function () {}); return; }
+      // Am Ziel und nach „Beenden“ braucht es sie gar nicht mehr.
+      if (angekommen || ruhe ||
+          (!sprache && !(uhrAktiv() && ziel && routePunkte.length))) { n.ende().catch(function () {}); return; }
       if (!ziel || !routePunkte.length) {
         // Ohne Ziel kann die App keine Strecke verfolgen - aber Blitzer schon.
         // Sonst schweigt sie bei gesperrtem Bildschirm genau da, wo man ohne
@@ -3407,7 +4070,7 @@
         }),
         limits: (abschnitte || []).map(function (a) { return { idx: a.idx, limit: a.limit || null }; }),
         ziel: ziel,
-        stopps: stopps.map(function (sp) { return sp.ort; }),
+        stopps: stopps.filter(function (sp) { return !sp.da; }).map(function (sp) { return sp.ort; }),
         rad: modus === 'rad',
         blitzWarnen: blitzWarnen,
         sprechen: sprache, uhr: uhrAktiv(), routeId: uhrFahrt, quelle: 'Staufunk', dauer: uhrDauer(),
@@ -3542,8 +4205,7 @@
   }
 
   // Neuer Stau voraus (aus verkehrPruefen)
-  function uhrStauMelden(neu) {
-    var min = Math.round(neu.reduce(function (a, st) { return a + st.minuten; }, 0));
+  function uhrStauMelden(neu, min) {
     var pos = standort ? lotAufStrecke(standort) : null;
     uhrEreignis('stau', {
       kennung: uhrFahrt + '-stau' + Math.round(neu[0].ort[0] * 1000),
@@ -3595,7 +4257,7 @@
     }
     var v = varianten[variante], restSek = null;
     if (aufStrecke && v && gesamt > 0) {
-      restSek = Math.round((v.min * rest / gesamt + stauAufRoute(Math.max(0, pos.idx - 1))) * 60);
+      restSek = Math.round((restMinuten(v, pos.s) + stauVorMir(Math.max(0, pos.idx - 1))) * 60);
     }
     s.rest = ohneLeer({ meter: Math.round(rest), sekunden: restSek });
     if (stau) s.stau = ohneLeer({ text: stau.text, meter: stau.meter });
@@ -3635,6 +4297,7 @@
       abseitsZaehler++;
       if (abseitsZaehler >= 4 && Date.now() - letzteNeu > 40000) {
         letzteNeu = Date.now(); abseitsZaehler = 0;
+        angebotZu();                      // die Vorschlaege gingen vom alten Weg aus
         info('Abseits der Route – berechne neu …');
         if (sprache) { letzterText = ''; sagen('Route wird neu berechnet'); }
         uhrEreignis('neuBerechnet', { kennung: uhrFahrt + '-neu' + Math.floor(Date.now() / 1000), text: 'Route wird neu berechnet' });
@@ -4534,7 +5197,8 @@
     // ("folgt der nicht?") das Folgen gerade aus. Haengt das GPS, wird die
     // Abfrage gleich mit neu gestartet.
     $('k-folgen').onclick = function () {
-      folgenSetzen(true);
+      ruheEnde();
+      if (angebot) { angebot.folgte = true; angebotZu(); } else folgenSetzen(true);
       if (Date.now() - letzteMeldung > 5000 && Date.now() - gpsNeustart > 3000) standortStarten();
     };
 
@@ -4573,8 +5237,10 @@
     };
     $('s-ende').onclick = function () {
       sheetZeigen(false);
-      zielLoeschen();
+      fahrtBeenden();
     };
+    $('k-ende').onclick = function () { fahrtBeenden(); };
+    $('k-routen').onclick = routenAuswahl;
 
     $('stoerfahne').onclick = stoerungZeigen;
     $('k-stau').onclick = ausweichen;
@@ -4620,16 +5286,13 @@
     });
 
     $('k-uebersicht').onclick = function () {
+      if (angebot) { angebotZu(); info('Deine Route bleibt'); return; }
       if (routePunkte.length) {
         folgenSetzen(false);
         // In der Übersicht will man vergleichen und waehlen. Liegt nur noch
-        // ein Weg vor (waehrend der Fahrt wird gespart), die Alternativen
-        // vom aktuellen Standort aus nachholen.
-        if (varianten.length < 2 && ziel) {
-          alternativenGewuenscht = true;
-          info('Hole Alternativen …');
-          route();
-        }
+        // ein Weg vor (waehrend der Fahrt wird gespart), die anderen vom
+        // aktuellen Standort aus nachholen - wie mit „Andere Route“.
+        if (varianten.length < 2 && ziel) routenAuswahl();
         var b = new maplibregl.LngLatBounds();
         routePunkte.forEach(function (p) { b.extend(m(p)); });
         sperren.forEach(function (sp) { b.extend(m(sp.ort)); });
@@ -4686,7 +5349,7 @@
       if (modus === 'rad') { sperrenLeeren('autobahn'); sperrenLeeren('tomtom'); sperrenLeeren('tic'); hindernisse = []; hindernisseZeichnen(); }
       blitzerZeichnen();
       radwegeAnzeigen();
-      variantenWunsch = null;      // Marken heissen im Auto- und Radmodus anders
+      variantenWunsch = null; wunschFest = null;   // Marken heissen im Auto- und Radmodus anders
       if (ziel) route();
       info(modus === 'rad' ? 'Fahrradmodus – grün Radweg, ocker Feldweg, rot fürs Rad gesperrt'
                            : 'Automodus');
@@ -4740,7 +5403,7 @@
     };
 
     $('s-schwelle').onchange = function () {
-      schwelle = parseInt(this.value, 10) || 5;
+      schwelle = parseInt(this.value, 10) || 0;      // 0 = automatisch
       merken('schwelle', schwelle);
       // Gewichte der laufenden Sperren bleiben, aber neu geprüft wird sofort.
       if (verkehrAn) verkehrPruefen(false);
@@ -4779,19 +5442,24 @@
   }
 
   /* ------------------------------------------------------------ Wach halten */
+  var wachSperre = null;
+  function wachHolen() {
+    if (ruhe || wachSperre || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
+    navigator.wakeLock.request('screen').then(function (l) {
+      if (ruhe) { l.release().catch(function () {}); return; }
+      wachSperre = l;
+      l.addEventListener('release', function () { if (wachSperre === l) wachSperre = null; });
+    }).catch(function () {});
+  }
+  function wachLassen() {
+    if (wachSperre) wachSperre.release().catch(function () {});
+    wachSperre = null;
+  }
   function wachHalten() {
-    var sperre = null;
-    function holen() {
-      if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return;
-      navigator.wakeLock.request('screen').then(function (l) {
-        sperre = l;
-        l.addEventListener('release', function () { sperre = null; });
-      }).catch(function () {});
-    }
-    holen();
+    wachHolen();
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState !== 'visible') return;
-      if (!sperre) holen();
+      wachHolen();
       standPruefen();
     });
     setTimeout(standPruefen, 4000);
@@ -4803,7 +5471,7 @@
     var stimmeFrei = false;
     ['pointerdown', 'touchend'].forEach(function (t) {
       document.addEventListener(t, function () {
-        if (!sperre) holen();
+        wachHolen();
         if (t === 'touchend' && !stimmeFrei && 'speechSynthesis' in window) {
           stimmeFrei = true;
           tonSitzung();     // auch die Freigabe darf Spotify nicht anhalten
@@ -4833,7 +5501,7 @@
     // Vor jeder moeglichen Ausgabe - die erste Ansage darf Spotify schon
     // nicht anhalten
     tonSitzung();
-    schwelle    = parseInt(geholt('schwelle', '5'), 10) || 5;
+    schwelle    = parseInt(geholt('schwelle', '0'), 10) || 0;
     stadtmodus  = geholt('stadt', 'auto');
     tomtomKey   = geholt('tomtom', '');
 
@@ -4891,8 +5559,9 @@
     // Sekunden nichts mehr, die Positionsabfrage gleich neu starten, statt
     // auf die Wache zu warten
     function zurueck() {
-      if (document.visibilityState === 'visible' && letzteMeldung &&
-          Date.now() - letzteMeldung > 3000) standortStarten();
+      if (document.visibilityState !== 'visible') return;
+      if (ruhe) ruheEnde();
+      else if (letzteMeldung && Date.now() - letzteMeldung > 3000) standortStarten();
     }
     document.addEventListener('visibilitychange', zurueck);
     window.addEventListener('pageshow', zurueck);
@@ -4933,6 +5602,11 @@
         if (ziel) route();
       },
       vergleich: function () { return vergleichsweg; },
+      // v63: Wahl nach gemessenem Verkehr, „Andere Route“, Ankunft
+      gewaehlt: function () { return varianten[variante] || null; },
+      stau: function () { return stauAufRoute(); },
+      angebot: function () { return angebot; },
+      stoppSetzen: function (lat, lon) { stopps.push({ ort: [lat, lon], name: 'Prüfstand' }); route(); },
       // Einen Blitzer unterschieben, ohne Overpass/atudo zu fragen. mobil=true
       // heisst "gemeldet" - dann faellt die Nahwarnung weg.
       blitzSetzen: function (lat, lon, tempo, mobil) {
@@ -4942,6 +5616,7 @@
       zustand: function () { return { fahrmodus: fahrmodus, folgen: folgen,
         zielDa: !!ziel, kurs: kurs, tempo: Math.round(tempoKmh),
         varianten: varianten.length, limit: limitAktuell,
+        angekommen: angekommen, ruhe: ruhe, wunsch: !!wunschFest, gps: gpsId !== null,
         gpsStill: letzteMeldung ? Date.now() - letzteMeldung : null,
         strassenLauf: strassenLauf ? strassenLauf.laeufe.length : 0 }; },
       profil: function () { return profilId; },

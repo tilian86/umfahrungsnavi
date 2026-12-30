@@ -12,11 +12,15 @@
  *      Datengrundlage ist INRIX, also dieselbe Liga wie TomTom und HERE.
  *      Das sind genau die "Riesendinger", die im Radio kommen.
  *
- *   2. TomTom Flow Segment Data — braucht einen Schlüssel, deckt dafür
- *      Bundes-, Land- und Stadtstraßen ab. Wichtig: *Flow*, nicht
- *      *Incidents*. Incidents meldet nur, was jemand gemeldet hat; Flow
- *      misst die tatsächliche Geschwindigkeit gegen die freie Strecke und
- *      findet damit auch Staus, die niemand gemeldet hat.
+ *   2. TomTom Flow — braucht einen Schlüssel, deckt dafür Bundes-, Land-
+ *      und Stadtstraßen ab. Wichtig: *Flow*, nicht *Incidents*. Incidents
+ *      meldet nur, was jemand gemeldet hat; Flow misst die tatsächliche
+ *      Geschwindigkeit gegen die freie Strecke und findet damit auch Staus,
+ *      die niemand gemeldet hat. Seit v63 aus den Vektor-Kacheln (dieselben
+ *      Daten wie die gefärbte Karte): lückenlos entlang der Strecke statt
+ *      eines Messpunkts alle 800 m, und eine Kachel reicht für alle
+ *      Vorschläge zugleich. Einzelne Messpunkte (Flow Segment Data) nur noch
+ *      als Rückfall, wenn die Kacheln nicht kommen.
  *
  *   3. OpenStreetMap — feste Blitzer über Overpass, die Kennung befahrener
  *      Autobahnen über Nominatim. Beide Abfragen merken sich ihr Ergebnis;
@@ -41,6 +45,7 @@
   // muss rechtzeitig vorher abfahren.
   var STADT_RADIUS = 200;
   var TOMTOM   = 'https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json';
+  var TOMTOM_KACHEL = 'https://api.tomtom.com/traffic/map/4/tile/flow/';
 
   // Markiert "Dienst hat nicht geantwortet". Das ist etwas anderes als
   // "keine Stoerung" - ein Ausfall darf nie als freie Fahrt durchgehen.
@@ -60,7 +65,7 @@
     if (ab) o.signal = ab.signal;
     return fetch(url, o).then(function (r) {
       if (!r.ok) { var f = new Error('HTTP ' + r.status); f.status = r.status; throw f; }
-      return art === 'text' ? r.text() : r.json();
+      return art === 'text' ? r.text() : art === 'puffer' ? r.arrayBuffer() : r.json();
     }).then(function (d) { clearTimeout(uhr); return d; },
             function (e) { clearTimeout(uhr); throw e; });
   }
@@ -799,7 +804,8 @@
     return !!m && m !== FEHLT && m.sicher >= 0.5 && m.jetzt < m.frei * 0.65;
   }
 
-  function tomtomFluss(route, schluessel, schwelle, maxKm) {
+  // Rueckfall fuer messen(): einzelne Messpunkte entlang der Strecke
+  function tomtomPunkte(route, schluessel, schwelle, maxKm) {
     if (!schluessel || !route || route.length < 2) return Promise.resolve([]);
 
     var abschnitt = route, gefahren = 0;
@@ -861,6 +867,292 @@
       stoerungen.ausfall = fehlt * 2 > messungen.length;
       return stoerungen;
     }).catch(function () { var leer = []; leer.ausfall = true; return leer; });
+  }
+
+  /* ------------------------ 2a. TomTom-Kacheln: jede Strecke lueckenlos */
+  // Eine Verkehrskachel (rund 3 km Kantenlaenge) enthaelt jede gemessene
+  // Strasse als Linie mit ihrer Stufe: 1 = freie Fahrt, 0,4 = 40 % davon.
+  // Damit lassen sich ALLE Vorschlaege mit denselben paar Kacheln messen,
+  // auch die rote Stelle in einer Ortsdurchfahrt, die zwischen zwei
+  // Messpunkte fiel. 4 bis 18 KB je Kachel; der Browser haelt sie die Minute
+  // vor, die TomTom erlaubt - laenger wird nichts gespeichert.
+  var K_ZOOM = 13, K_MASS = 4096, K_FELD = 64;
+  // Bis zu dieser Stufe ist es normales Schwanken (Ampeln, Abbieger). Gezaehlt
+  // wird nur, was darueber hinaus verloren geht - so waechst der Zeitverlust
+  // stetig an, statt an einer Grenze zu springen.
+  var K_NORMAL = 0.85;
+  var K_SPERRE = 20;                     // Minuten fuer eine gemeldete Sperrung
+
+  function kachelOrt(p) {
+    var n = Math.pow(2, K_ZOOM), b = p[0] * Math.PI / 180;
+    return [(p[1] + 180) / 360 * n,
+            (1 - Math.log(Math.tan(b) + 1 / Math.cos(b)) / Math.PI) / 2 * n];
+  }
+
+  // Kachelformat MVT (Protobuf), nur die Teile, die hier gebraucht werden
+  function kachelLesen(puffer) {
+    var b = new Uint8Array(puffer), p = 0, linien = [];
+    var text = window.TextDecoder ? new TextDecoder() : null;
+    function zahl() {
+      var r = 0, s = 1, x;
+      do { x = b[p++]; r += (x & 127) * s; s *= 128; } while (x > 127);
+      return r;
+    }
+    function zz(n) { return n % 2 ? -(n + 1) / 2 : n / 2; }
+    function felder(ende, was) {
+      while (p < ende) {
+        var k = zahl(), art = k & 7, w;
+        if (art === 0) w = zahl();
+        else if (art === 2) { var l = zahl(); w = [p, p + l]; }
+        else if (art === 5) { w = new DataView(b.buffer, b.byteOffset + p, 4).getFloat32(0, true); p += 4; }
+        else if (art === 1) { w = new DataView(b.buffer, b.byteOffset + p, 8).getFloat64(0, true); p += 8; }
+        else throw new Error('Kachel unlesbar');
+        was(k >>> 3, w);
+        if (art === 2) p = w[1];
+      }
+    }
+    function wort(w) {
+      if (text) return text.decode(b.subarray(w[0], w[1]));
+      var s = '';
+      for (var i = w[0]; i < w[1]; i++) s += String.fromCharCode(b[i]);
+      return s;
+    }
+    felder(b.length, function (n, lage) {
+      if (n !== 3) return;
+      var roh = [], namen = [], werte = [], mass = K_MASS;
+      p = lage[0];
+      felder(lage[1], function (f, w) {
+        if (f === 2) roh.push(w);
+        else if (f === 3) namen.push(wort(w));
+        else if (f === 5) mass = w;
+        else if (f === 4) {
+          var wert = null;
+          p = w[0];
+          felder(w[1], function (g, x) {
+            wert = g === 1 ? wort(x) : g === 6 ? zz(x) : g === 7 ? !!x : x;
+          });
+          werte.push(wert);
+        }
+      });
+      roh.forEach(function (w) {
+        var marken = null, form = null, e = {};
+        p = w[0];
+        felder(w[1], function (f, x) { if (f === 2) marken = x; if (f === 4) form = x; });
+        if (!marken || !form) return;
+        p = marken[0];
+        while (p < marken[1]) { var k = zahl(); e[namen[k]] = werte[zahl()]; }
+        if (typeof e.traffic_level !== 'number') return;
+        p = form[0];
+        var x = 0, y = 0, zug = null, m = K_MASS / mass;
+        while (p < form[1]) {
+          var c = zahl(), id = c & 7, anzahl = c >>> 3;
+          if (id === 7) continue;
+          for (var i = 0; i < anzahl; i++) {
+            x += zz(zahl()); y += zz(zahl());
+            if (id === 1) {
+              zug = [];
+              linien.push({ stufe: e.traffic_level, zu: !!e.road_closure,
+                            einseitig: e.traffic_road_coverage === 'one_side', zug: zug });
+            }
+            zug.push([x * m, y * m]);
+          }
+        }
+      });
+    });
+    return linien;
+  }
+
+  // Linien in ein grobes Gitter legen, damit die Suche nicht alle ansieht
+  function kachelGitter(linien) {
+    var gitter = {};
+    linien.forEach(function (l) {
+      for (var i = 1; i < l.zug.length; i++) {
+        var a = l.zug[i - 1], c = l.zug[i];
+        var stueck = { a: a, dx: c[0] - a[0], dy: c[1] - a[1], linie: l };
+        stueck.lang = Math.sqrt(stueck.dx * stueck.dx + stueck.dy * stueck.dy);
+        if (!stueck.lang) continue;
+        var n = Math.ceil(stueck.lang / (K_FELD / 2));
+        for (var j = 0; j <= n; j++) {
+          var k = Math.floor((a[0] + stueck.dx * j / n) / K_FELD) + '/' +
+                  Math.floor((a[1] + stueck.dy * j / n) / K_FELD);
+          var liste = gitter[k] || (gitter[k] = []);
+          if (liste[liste.length - 1] !== stueck) liste.push(stueck);
+        }
+      }
+    });
+    return gitter;
+  }
+
+  // Die gemessene Strasse unter einem Punkt der Strecke: nah genug (20 m) und
+  // in Fahrtrichtung. `rx, ry`: Fahrtrichtung, Laenge 1; `nahe`: 20 m in
+  // Kacheleinheiten. Bei einseitigen Linien zaehlt die Zeichenrichtung - so
+  // gilt der Stau der Gegenfahrbahn nicht als eigener.
+  function kachelTreffer(gitter, x, y, rx, ry, nahe) {
+    var gx = Math.floor(x / K_FELD), gy = Math.floor(y / K_FELD), beste = null, bw = Infinity;
+    for (var i = gx - 1; i <= gx + 1; i++) for (var j = gy - 1; j <= gy + 1; j++) {
+      var liste = gitter[i + '/' + j];
+      if (!liste) continue;
+      for (var n = 0; n < liste.length; n++) {
+        var s = liste[n];
+        var t = ((x - s.a[0]) * s.dx + (y - s.a[1]) * s.dy) / (s.lang * s.lang);
+        t = Math.max(0, Math.min(1, t));
+        var qx = s.a[0] + s.dx * t - x, qy = s.a[1] + s.dy * t - y;
+        var d = Math.sqrt(qx * qx + qy * qy);
+        if (d > nahe) continue;
+        var gleich = (rx * s.dx + ry * s.dy) / s.lang;        // Kosinus des Winkels
+        if (!s.linie.einseitig) gleich = Math.abs(gleich);
+        if (gleich < 0.8) continue;
+        var wert = d + (1 - gleich) * nahe;
+        if (wert < bw) { bw = wert; beste = s.linie; }
+      }
+    }
+    return beste;
+  }
+
+  // Misst mehrere Strecken auf einmal. Je Strecke:
+  //   { minuten, laeufe: [{ von, bis, minuten, tempo, zu, orte }], bekannt }
+  // von/bis in Metern ab Streckenbeginn, `orte` alle rund 25 m. `ausfall` am
+  // Ergebnis: die Kacheln kamen nicht (kein Schluessel, kein Netz, Kontingent).
+  // `stuecke`: kurze Strassenstuecke nachmessen statt ganzer Strecken.
+  function messen(strecken, schluessel, maxKm, stuecke) {
+    var leer = strecken.map(function () { return { minuten: 0, laeufe: [], bekannt: 0 }; });
+    if (!schluessel) { leer.ausfall = true; return Promise.resolve(leer); }
+    var SCHRITT = 25, grenze = (maxKm || 30) * 1000, gebraucht = {};
+    // 1. Strecken in Schritte zerlegen, noetige Kacheln sammeln
+    var wege = strecken.map(function (koord) {
+      var schritte = [], s = 0, naechster = SCHRITT / 2;
+      for (var i = 1; i < koord.length && s < grenze; i++) {
+        var d = abstand(koord[i - 1], koord[i]);
+        if (!d) continue;
+        var a = kachelOrt(koord[i - 1]), c = kachelOrt(koord[i]);
+        var rx = c[0] - a[0], ry = c[1] - a[1], rl = Math.sqrt(rx * rx + ry * ry);
+        while (naechster <= s + d) {
+          var t = (naechster - s) / d;
+          var x = a[0] + rx * t, y = a[1] + ry * t, k = Math.floor(x) + '/' + Math.floor(y);
+          gebraucht[k] = true;
+          schritte.push({
+            s: naechster, k: k, x: (x - Math.floor(x)) * K_MASS, y: (y - Math.floor(y)) * K_MASS,
+            rx: rl ? rx / rl : 0, ry: rl ? ry / rl : 0,
+            ort: [koord[i - 1][0] + (koord[i][0] - koord[i - 1][0]) * t,
+                  koord[i - 1][1] + (koord[i][1] - koord[i - 1][1]) * t]
+          });
+          naechster += SCHRITT;
+        }
+        s += d;
+      }
+      schritte.ende = s;
+      return schritte;
+    });
+    var namen = Object.keys(gebraucht);
+    if (!namen.length || namen.length > 80) { leer.ausfall = true; return Promise.resolve(leer); }
+    function holen(art, liste) {
+      var raus = {};
+      return Promise.all(liste.map(function (k) {
+        return abruf(TOMTOM_KACHEL + art + '/' + K_ZOOM + '/' + k + '.pbf?key=' +
+                     encodeURIComponent(schluessel), 6000, 'puffer')
+          .then(function (b) { raus[k] = kachelGitter(kachelLesen(b)); })
+          .catch(function () { raus[k] = null; });
+      })).then(function () { return raus; });
+    }
+    var lat = strecken[0] && strecken[0][0] ? strecken[0][0][0] : 48.5;
+    var nahe = 20 / (40075016 * Math.cos(lat * Math.PI / 180) / Math.pow(2, K_ZOOM) / K_MASS);
+
+    return holen('relative', namen).then(function (stufen) {
+      var fehlt = namen.filter(function (k) { return !stufen[k]; }).length;
+      if (fehlt * 2 > namen.length) { leer.ausfall = true; return leer; }
+      // 2. Stufe unter jedem Schritt; wo es stockt, wird das Tempo gebraucht
+      var tempoFuer = {};
+      wege.forEach(function (schritte) {
+        schritte.forEach(function (q) {
+          var l = stufen[q.k] && kachelTreffer(stufen[q.k], q.x, q.y, q.rx, q.ry, nahe);
+          if (!l) return;
+          q.stufe = l.stufe; q.zu = l.zu;
+          if (!l.zu && l.stufe < K_NORMAL) tempoFuer[q.k] = true;
+        });
+      });
+      // Nur diese Kacheln noch einmal in km/h - bei freier Fahrt keine
+      return holen('absolute', Object.keys(tempoFuer)).then(function (tempi) {
+        return wege.map(function (schritte) {
+          return streckeAuswerten(schritte, tempi, nahe, SCHRITT, stuecke);
+        });
+      });
+    }).catch(function () { leer.ausfall = true; return leer; });
+  }
+
+  function streckeAuswerten(schritte, tempi, nahe, schritt, stueck) {
+    var laeufe = [], lauf = null, bekannt = 0, gesamt = schritte.ende || 0;
+    schritte.forEach(function (q) {
+      if (q.stufe == null) return;                  // hier misst TomTom nicht
+      bekannt++;
+      // Gesperrte Strasse direkt an Start oder Ziel: daran kommt keiner vorbei
+      var zu = q.zu && (stueck || (q.s > 300 && gesamt - q.s > 300));
+      if (!zu && (q.zu || q.stufe >= K_NORMAL)) return;
+      var verlust = 0, jetzt = 0;
+      if (!zu) {
+        var l = tempi[q.k] && kachelTreffer(tempi[q.k], q.x, q.y, q.rx, q.ry, nahe);
+        jetzt = Math.max(3, l && l.stufe > 0 ? l.stufe : 50 * q.stufe);
+        // Minuten gegen das, was man hier bei normalem Verkehr braucht
+        verlust = schritt * 0.06 / jetzt * (1 - Math.max(q.stufe, 0.05) / K_NORMAL);
+      }
+      // Kurze Luecken (Kreuzung, ein freies Stueck) trennen einen Stau nicht
+      if (!lauf || q.s - lauf.bis > 200 || lauf.zu !== zu) {
+        lauf = { von: q.s - schritt / 2, bis: q.s, minuten: 0, tempo: Infinity, zu: zu, orte: [] };
+        laeufe.push(lauf);
+      }
+      lauf.bis = q.s + schritt / 2;
+      lauf.minuten += verlust;
+      if (!zu) lauf.tempo = Math.min(lauf.tempo, jetzt);
+      lauf.orte.push(q.ort);
+    });
+    laeufe = laeufe.filter(function (l) { return l.zu ? l.bis - l.von >= 75 : l.minuten > 0; });
+    laeufe.forEach(function (l) {
+      if (l.zu) { l.minuten = K_SPERRE; l.tempo = 0; }
+    });
+    return {
+      minuten: laeufe.reduce(function (a, l) { return a + l.minuten; }, 0),
+      laeufe: laeufe,
+      bekannt: schritte.length ? bekannt / schritte.length : 0
+    };
+  }
+
+  // Aus gemessenen Staus die Sperren fuers Umfahren: eine Kette ENGER Kreise
+  // auf der Strasse selbst. Mit 200 m Radius lagen die Parallelstrassen mit
+  // darin - genau die, ueber die man ausweichen will.
+  // 100 m alle 250 m: nachgemessen 30.12.2026 an 156 Staus auf 13 Strecken,
+  // zusammen mit dem Gewicht aus app.js (gewichtAus) die schnellsten Umfahrungen.
+  var KREIS = 100, KREIS_ABSTAND = 250;
+  function stoerungenAus(messung, koord, schwelle) {
+    var raus = [];
+    if (!messung || messung.minuten < schwelle) return raus;
+    messung.laeufe.forEach(function (l, nr) {
+      if (l.minuten < 0.4) return;                  // eine Ampel, kein Stau
+      var n = Math.max(1, Math.min(24, Math.round((l.bis - l.von) / KREIS_ABSTAND)));
+      for (var i = 0; i < n; i++) {
+        var mitte = Math.min(l.orte.length - 1, Math.floor(l.orte.length * (i + 0.5) / n));
+        var ort = l.orte[mitte];
+        raus.push({
+          ort: ort, weg: l.orte.slice(Math.max(0, mitte - 5), mitte + 6),   // zum Nachmessen
+          index: anDerRoute(ort, koord).index,
+          minuten: Math.round(l.minuten / n * 10) / 10,
+          gesamtMinuten: Math.round(l.minuten * 10) / 10,
+          stuecke: n, lauf: nr, tempo: Math.round(l.tempo), hart: false, radius: KREIS,
+          text: l.zu ? 'Sperrung laut TomTom'
+                     : 'Stau · ' + Math.max(1, Math.round(l.minuten)) + ' min · ' + Math.round(l.tempo) + ' km/h',
+          quelle: 'tomtom'
+        });
+      }
+    });
+    return raus;
+  }
+
+  function tomtomFluss(route, schluessel, schwelle, maxKm) {
+    if (!schluessel || !route || route.length < 2) return Promise.resolve([]);
+    return messen([route], schluessel, maxKm).then(function (m) {
+      if (m.ausfall) return tomtomPunkte(route, schluessel, schwelle, Math.min(maxKm || 15, 25));
+      var raus = stoerungenAus(m[0], route, schwelle);
+      raus.messung = m[0];
+      return raus;
+    });
   }
 
   /* --------------------- 1b. Landesmeldestelle BW: Sperrungen & Unfaelle */
@@ -982,6 +1274,7 @@
       if (teile[3].ausfall) raus.ausfall.push('Baustellen');
       // Nur zum Ansagen, nie zum Sperren: Baustellen, Hindernisse, enge Stellen
       raus.hinweise = teile[3].hinweise.concat(teile[2].hinweise || []);
+      raus.messung = teile[1].messung || null;       // lueckenlos gemessener Verlust
       return raus;
     });
   }
@@ -993,9 +1286,21 @@
   // Quelle, die sie gemeldet hat. Ergebnis je Sperre: 'stau', 'frei' oder
   // 'unbekannt' (Dienst schweigt - dann entscheidet die Haltezeit in app.js).
   function nachmessen(liste, schluessel) {
+    // Stellen aus den Kacheln: das Stueck Strasse selbst, alle in einem Zug
+    var ausKacheln = liste.filter(function (sp) { return sp.quelle === 'tomtom' && sp.weg && sp.weg.length > 1; });
+    var kacheln = ausKacheln.length && schluessel
+      ? messen(ausKacheln.map(function (sp) { return sp.weg; }), schluessel, 1, true)
+      : Promise.resolve({ ausfall: true });
     return Promise.all(liste.map(function (sp) {
       if (sp.quelle === 'tomtom') {
         if (!schluessel) return 'unbekannt';
+        if (ausKacheln.indexOf(sp) >= 0) {
+          return kacheln.then(function (m) {
+            var b = m.ausfall ? null : m[ausKacheln.indexOf(sp)];
+            if (!b || !b.bekannt) return 'unbekannt';
+            return b.minuten > 0 && b.minuten >= sp.minuten * 0.25 ? 'stau' : 'frei';
+          });
+        }
         return tomtomPunkt(sp.ort, schluessel).then(function (m) {
           if (!m || m === FEHLT) return 'unbekannt';
           return stockt(m) ? 'stau' : 'frei';
@@ -1044,6 +1349,8 @@
     fensterGilt: fensterGilt,
     ticStoerungen: ticStoerungen,
     tomtomFluss: tomtomFluss,
+    messen: messen,
+    stoerungenAus: stoerungenAus,
     alleStoerungen: alleStoerungen,
     nachmessen: nachmessen,
     abstand: abstand,
